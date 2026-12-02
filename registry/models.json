@@ -1,6 +1,6 @@
 {
-  "version": 88,
-  "updatedAt": "2026-12-01",
+  "version": 89,
+  "updatedAt": "2026-12-02",
   "providers": [
     {
       "id": "openai",
@@ -896,8 +896,8 @@
       "providerId": "openai",
       "apiModelName": "gpt-5.6-sol",
       "pricing": {
-        "input": 4,
-        "output": 20
+        "input": 5,
+        "output": 30
       }
     },
     {

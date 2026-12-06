@@ -1,6 +1,6 @@
 {
-  "version": 92,
-  "updatedAt": "2026-12-05",
+  "version": 93,
+  "updatedAt": "2026-12-06",
   "providers": [
     {
       "id": "openai",

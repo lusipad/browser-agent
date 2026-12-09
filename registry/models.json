@@ -1,6 +1,6 @@
 {
-  "version": 95,
-  "updatedAt": "2026-12-08",
+  "version": 96,
+  "updatedAt": "2026-12-09",
   "providers": [
     {
       "id": "openai",
@@ -446,7 +446,7 @@
       "model": "qwen-plus",
       "label": "通义千问 Plus（均衡）",
       "vision": false,
-      "contextWindow": 129024
+      "contextWindow": 997952
     },
     {
       "id": "qwen-flash",
@@ -1274,11 +1274,7 @@
       "id": "dashscope/qwen-plus",
       "modelId": "qwen-plus",
       "providerId": "dashscope",
-      "apiModelName": "qwen-plus",
-      "pricing": {
-        "input": 0.4,
-        "output": 1.2
-      }
+      "apiModelName": "qwen-plus"
     },
     {
       "id": "dashscope/qwen-flash",

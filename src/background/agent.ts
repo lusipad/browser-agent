@@ -20,6 +20,9 @@ import { runInPage } from './inject';
 import { ensureSiteAllowed } from './permissions';
 import { captureScreenshot } from './screenshot';
 import { prepareInputViewport } from './cdp';
+import type { SkillCheck } from '../shared/skill';
+import { checkSkillResult } from './skillCheck';
+import { locateSkillTarget } from './skillTarget';
 import type { Session } from './session';
 import { executeToolUse, toolSpecs } from './tools/registry';
 import { isBindingEnabled } from '../shared/models';
@@ -27,6 +30,23 @@ import { executeSystem1Decision, executeFastAction, type FastStepResult, type Sy
 import { activeTabIn, pickTargetTab, waitForLoad } from './tabs';
 
 const VALIDATOR_CAP = 2;
+
+// 模型只能看到下一个验收点以前的步骤。核验通过后再开放下一段，避免重复已完成的写操作。
+function skillSegment(session: Session) {
+  const rest = session.activeSkill?.steps.slice(session.activeSkillStepIndex) ?? [];
+  const end = rest.findIndex(step => step.expect);
+  return end < 0 ? rest : rest.slice(0, end + 1);
+}
+
+function skillInstructions(session: Session): string {
+  if (!session.activeSkill) return '';
+  const steps = skillSegment(session);
+  const list = steps.map((step, i) =>
+    `${session.activeSkillStepIndex + i + 1}. ${step.intent}${step.url ? ' URL: ' + step.url : ''}${step.note ? ' Note: ' + step.note : ''}`);
+  const check = steps.at(-1)?.expect ?? session.activeSkill.expect;
+  if (check) list.push(`Stop for verification when this condition is met: ${check.kind} ${check.value}`);
+  return '\nCurrent steps only. Do not repeat previous submissions.\n' + list.join('\n');
+}
 
 export async function runTurn(
   session: Session,
@@ -115,7 +135,9 @@ export async function runTurn(
   const provider = binding && session.cfg.providers.find((p) => p.id === binding.providerId);
   const hasSystem2 = !!(binding && model && isBindingEnabled(binding) && provider && provider.apiKey.trim());
 
-  if (!hasSystem2 && !session.cfg.system1?.enabled) {
+  const recorded = !!session.activeSkill?.steps.length && session.activeSkill.steps.every(step =>
+    step.recipe && step.recipe.action !== 'upload');
+  if (!recorded && !hasSystem2 && !session.cfg.system1?.enabled) {
     if (!binding || !model || !isBindingEnabled(binding)) {
       session.error(session.t('bg.noModel'));
       return false;
@@ -160,13 +182,6 @@ export async function runTurn(
       `\n\n## Active Skill: ${skill.name}\n` +
       `${skill.description}\n\n` +
       `### Parameters & Variables\n${varsText || '(None)'}\n\n` +
-      `### Steps (follow this workflow plan, adapting to actual page state)\n` +
-      skill.steps
-        .map(
-          (s, i) =>
-            `${i + 1}. ${s.intent}${s.url ? ` (navigate to: ${s.url})` : ''}${s.note ? ` [Note: ${s.note}]` : ''}`,
-        )
-        .join('\n') +
       `\n\n### Execution Guidelines for Active Skill:\n` +
       `1. Follow these steps in order. Each step describes high-level INTENT, not exact DOM elements — use your tools to find the right elements on the current page.\n` +
       `2. **Auto-inference for unspecified parameters**: If any variable or step parameter is marked as [自主推导: ...] or (未指定) or left blank, DO NOT fail or stop. Autonomously analyze the current page content, URL, user context, or common sense to deduce the most sensible value and proceed decisively.\n` +
@@ -176,11 +191,29 @@ export async function runTurn(
   // 「继续」时沿用最初的任务作为成功判据
   let successCriteria = continuation ? firstUserText(session) || userText : userText;
   let validatorRounds = 0;
+  let replaying = !!session.activeSkill;
 
   // 只有明确的否定结果才允许继续。无法校验时停止，防止再次提交。
   async function confirmCompletion(): Promise<boolean> {
+    const skill = session.activeSkill;
+    if (skill) {
+      const segment = skillSegment(session);
+      const check = segment.at(-1)?.expect;
+      if (check) {
+        const end = session.activeSkillStepIndex + segment.length;
+        await requireSkillCheck(session, check, end);
+        session.activeSkillStepIndex = end;
+        if (end < skill.steps.length) {
+          replaying = true;
+          session.messages.push({ role: 'user', content: [{ type: 'text', text: `Verified through step ${end}. Continue with the next steps.` }] });
+          return false;
+        }
+      }
+      if (skill.expect) await requireSkillCheck(session, skill.expect);
+      if (check || skill.expect) return true;
+    }
     if (!hasSystem2 || !provider || !model || !binding) throw new Error(session.t('bg.unverified'));
-    const verdict = await runValidator(session, provider, model, binding, sysBase, userText, successCriteria);
+    const verdict = await runValidator(session, provider, model, binding, sysBase + skillInstructions(session), userText, successCriteria);
     if (verdict.done) {
       session.info(session.t('bg.validatorPass'));
       return true;
@@ -202,22 +235,37 @@ export async function runTurn(
   }
 
   try {
+    if (session.activeSkill) {
+      const { steps, expect } = session.activeSkill;
+      for (const [i, check] of [...steps.map(step => step.expect), expect].entries()) {
+        if (!check) continue;
+        const invalidUrl = check.kind === 'url' && (!/^https?:\/\//i.test(check.value) || !URL.canParse(check.value));
+        if (invalidUrl || !check.value.trim() || /\{\{|\[自主推导:/.test(check.value)) {
+          const scope = i === steps.length ? session.t('bg.skillFinal') : session.t('bg.skillStep', [i + 1]);
+          throw new Error(session.t('bg.skillInvalidCheck', [scope]));
+        }
+      }
+    }
+    if (session.activeSkill && session.activeSkillStepIndex >= session.activeSkill.steps.length) {
+      if (!session.activeSkill.steps.length || !session.activeSkill.expect) throw new Error(session.t('bg.unverified'));
+      await requireSkillCheck(session, session.activeSkill.expect);
+      return true;
+    }
     // ---------- Planner ----------
-    if (hasSystem2 && provider && model && binding && adv.planning && firstTurn && !continuation && !session.aborted) {
-      const crit = await runPlanner(session, provider, model, binding, sysBase, userText);
+    if (!recorded && hasSystem2 && provider && model && binding && adv.planning && firstTurn && !continuation && !session.aborted) {
+      const crit = await runPlanner(session, provider, model, binding, sysBase + skillInstructions(session), userText);
       if (crit) successCriteria = crit;
     }
 
     // ---------- Navigator（含 System 1 极速拦截与内联 Validator） ----------
     let consecutiveFastSteps = 0;
     const recentActions: string[] = [];
-    let replaying = !!session.activeSkill;
     const maxFastSteps = session.cfg.system1?.maxConsecutiveFastSteps ?? 8;
 
     for (let iter = 0; iter < adv.maxIterations; iter++) {
       if (session.aborted) break;
 
-      // 一旦交给模型，游标便无法再与网页同步，不能回来重放同一步。
+      // 只有已核验的步骤才能推进重放游标。
       if (replaying && session.activeSkill) {
         replaying = await tryLevel0Step(session, async (intent) => {
           if (!hasSystem2 || !provider || !model || !binding) return false;
@@ -225,6 +273,7 @@ export async function runTurn(
         });
         if (replaying) {
           if (++session.activeSkillStepIndex >= session.activeSkill.steps.length) {
+            if (session.activeSkill.expect) await requireSkillCheck(session, session.activeSkill.expect);
             session.info(session.t('bg.validatorPass'));
             return true;
           }
@@ -246,7 +295,7 @@ export async function runTurn(
           consecutiveFastSteps++;
           if (fastResult.isDone) {
             if (await confirmCompletion()) return true;
-            consecutiveFastSteps = maxFastSteps; // 转给带有校验反馈的主模型
+            consecutiveFastSteps = replaying ? 0 : maxFastSteps;
           } else {
             const { action, targetRef, targetName } = fastResult;
             recentActions.push(action + (targetRef ? ` [${targetRef}] ${targetName ?? ''}` : ''));
@@ -296,7 +345,7 @@ export async function runTurn(
             provider,
             model,
             binding,
-            sysBase,
+            sysBase + skillInstructions(session),
             governed.messages,
             activeToolSpecs(session),
             (delta) => {
@@ -735,10 +784,26 @@ function summarizeArgs(name: string, input: Record<string, any>): string {
   }
 }
 
+async function requireSkillCheck(session: Session, check: SkillCheck, step?: number): Promise<void> {
+  const scope = step == null ? session.t('bg.skillFinal') : session.t('bg.skillStep', [step]);
+  const kind = session.t(`check.${check.kind}`);
+  let ok: boolean;
+  try {
+    ok = await checkSkillResult(session, check);
+  } catch (error) {
+    session.controller?.signal.throwIfAborted();
+    throw new Error(`${scope} · ${errText(error)}`);
+  }
+  session.controller?.signal.throwIfAborted();
+  if (!ok) throw new Error(session.t('bg.skillCheckFailed', [scope, kind]));
+  session.info(session.t('bg.skillCheckPassed', [scope, kind]));
+}
+
 /** 仅在动作尚未派发时允许回退。派发后没有可靠证据时停止，避免重复提交。 */
 async function tryLevel0Step(session: Session, verifyClick: (intent: string) => Promise<boolean>): Promise<boolean> {
   const idx = session.activeSkillStepIndex;
-  const step = session.activeSkill?.steps[idx];
+  const skill = session.activeSkill!;
+  const step = skill.steps[idx];
   const recipe = step?.recipe;
   if (!recipe || recipe.action === 'upload') return false;
   if (session.currentTabId == null) {
@@ -749,6 +814,13 @@ async function tryLevel0Step(session: Session, verifyClick: (intent: string) => 
   const tabId = session.currentTabId;
   const tab = await chrome.tabs.get(tabId);
   const unverified = new Error(session.t('bg.replayUnverified', [idx + 1, recipe.action]));
+  const hasCheck = step.expect || (idx === skill.steps.length - 1 && skill.expect);
+  if (skill.awaitingCheck) {
+    if (!hasCheck) throw unverified;
+    if (step.expect) await requireSkillCheck(session, step.expect, idx + 1);
+    skill.awaitingCheck = false;
+    return true;
+  }
   let desc: string;
 
   if (recipe.action === 'navigate') {
@@ -768,22 +840,33 @@ async function tryLevel0Step(session: Session, verifyClick: (intent: string) => 
     desc = `Navigated to ${url}`;
   } else {
     if (!recipe.selector || !tab.url || !/^https?:/.test(tab.url)) return false;
-    if (recipe.urlTemplate && new URL(recipe.urlTemplate).origin !== new URL(tab.url).origin) return false;
+    const unresolved = new Error(session.t('bg.skillTargetMissing', [idx + 1]));
+    if (recipe.urlTemplate && new URL(recipe.urlTemplate).origin !== new URL(tab.url).origin) throw unresolved;
     const value = recipe.valueTemplate ?? '';
     if (recipe.action === 'input' && (!value || /\{\{|\[自主推导:/.test(value))) return false;
     await ensureSiteAllowed(session, tab.url, session.t('bg.purposeExec', [recipe.action]));
-    await session.live.preview(tabId, session.t(recipe.action === 'input' ? 'live.input' : 'live.click'), {
-      selector: recipe.selector,
+    session.controller?.signal.throwIfAborted();
+    const [located] = await chrome.scripting.executeScript({
+      target: { tabId }, func: locateSkillTarget,
+      args: [recipe.selector, recipe.action, recipe.urlTemplate ? recipe.target ?? null : null, tab.url],
     });
     session.controller?.signal.throwIfAborted();
+    if (!located?.result) throw unresolved;
+    const { selector, repaired } = located.result;
+    if (repaired) session.info(session.t('bg.skillRepaired', [idx + 1]));
+    await session.live.preview(tabId, session.t(recipe.action === 'input' ? 'live.input' : 'live.click'), { selector });
+    session.controller?.signal.throwIfAborted();
 
+    skill.awaitingCheck = true;
     const [dispatch] = await chrome.scripting.executeScript({
       target: { tabId },
       func: async (selector: string, action: string, val: string, url: string) => {
         if (location.href !== url) return null;
         let el: HTMLElement | null;
         try {
-          el = document.querySelector(selector);
+          const candidates = document.querySelectorAll<HTMLElement>(selector);
+          if (candidates.length !== 1) return null;
+          el = candidates[0];
         } catch {
           return null;
         }
@@ -811,26 +894,28 @@ async function tryLevel0Step(session: Session, verifyClick: (intent: string) => 
         el.click();
         return { confirmed: !!toggle && toggle.checked !== checked, href };
       },
-      args: [recipe.selector, recipe.action, value, tab.url],
+      args: [selector, recipe.action, value, tab.url],
     });
 
     // 脚本明确返回 null 表示派发前发现定位失效。无回包时无法确认是否已执行。
     const result = dispatch?.result;
-    if (result === null) return false;
+    if (result === null) throw unresolved;
     if (!result) throw unverified;
     if (!result.confirmed) {
       if (recipe.action !== 'click') throw unverified;
       await waitForLoad(tabId, undefined, session.controller?.signal);
       const current = await chrome.tabs.get(tabId);
       const followedLink = result.href && current.url === result.href && current.url !== tab.url && current.status === 'complete';
-      if (!followedLink && !(await verifyClick(step.intent))) throw unverified;
+      if (!hasCheck && !followedLink && !(await verifyClick(step.intent))) throw unverified;
     }
-    desc = `${recipe.action} [${recipe.selector}]`;
-    if (recipe.action === 'click' && recipe.point) {
+    desc = `${recipe.action} [${selector}]`;
+    if (!repaired && recipe.action === 'click' && recipe.point) {
       void runInPage(tabId, 'pointer_ripple', { x: recipe.point[0], y: recipe.point[1] }).catch(() => {});
     }
   }
   session.controller?.signal.throwIfAborted();
+  if (step.expect) await requireSkillCheck(session, step.expect, idx + 1);
+  skill.awaitingCheck = false;
   session.upsert({ kind: 'tool', id: uid('t'), name: '⚡ Level 0 (确定性重放)', summary: desc, status: 'ok' });
   return true;
 }
@@ -885,8 +970,7 @@ async function trySystem1FastStep(
   if (session.activeSkill) {
     const skill = session.activeSkill;
     goal = `Active skill: ${skill.name}. Goal: ${skill.description}`;
-    stepContext = 'Remaining steps:\n' + skill.steps.slice(session.activeSkillStepIndex)
-      .map((s, idx) => `${idx + 1}. ${s.intent}`).join('\n');
+    stepContext = skillInstructions(session);
   }
 
   try {

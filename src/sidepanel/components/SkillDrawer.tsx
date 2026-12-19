@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { Skill, SkillMeta, SkillSchedule, SkillStep, SkillVariable } from '../../shared/skill';
-import { BUILTIN_PRESET_SKILLS } from '../../shared/skill';
+import { BUILTIN_PRESET_SKILLS, resolveSkillTemplate } from '../../shared/skill';
 import { installPresetSkills, loadSkill, saveSkill, togglePinSkill } from '../../shared/skillsStore';
 import { useT } from '../../shared/i18nReact';
+import { SkillCheckEditor, validSkillChecks } from '../../shared/SkillCheckEditor';
 
 interface Props {
   skills: SkillMeta[];
@@ -141,13 +142,13 @@ export function SkillDrawer({
   }
 
   function handleRun() {
-    if (!activeSkill || running) return;
+    if (!activeSkill || !canRun) return;
     onRun(activeSkill.id, formValues);
     onClose();
   }
 
   async function handleSaveEdit() {
-    if (!editingSkill) return;
+    if (!editingSkill || !validSkillChecks(editingSkill)) return;
     setSaving(true);
     const next: Skill = {
       ...editingSkill,
@@ -261,7 +262,9 @@ export function SkillDrawer({
   const presetCount = skills.filter((s) => isPreset(s.id)).length;
   const customCount = skills.filter((s) => !isPreset(s.id)).length;
 
-  const canRun = !running && !!activeSkill;
+  const canRun = !running && !!activeSkill && activeSkill.steps.length > 0 && validSkillChecks(activeSkill)
+    && activeSkill.variables.every(v => !v.required || String(formValues[v.name] ?? '').trim() !== '');
+  const preview = (text: string) => resolveSkillTemplate(text, formValues);
 
   return (
     <div className="drawer-overlay" onClick={onClose}>
@@ -518,11 +521,17 @@ export function SkillDrawer({
                 <ol className="skill-steps-list">
                   {activeSkill.steps.map((st, i) => (
                     <li key={i} className="skill-step-item">
-                      <span>{st.intent}</span>
-                      {st.url && <span className="skill-step-url">{st.url}</span>}
+                      <span>{preview(st.intent)}</span>
+                      {st.url && <span className="skill-step-url">{preview(st.url)}</span>}
+                      {st.expect && <span className="skill-step-url">{t(`check.${st.expect.kind}`)} · {preview(st.expect.value)}</span>}
                     </li>
                   ))}
                 </ol>
+                {activeSkill.expect && (
+                  <div className="skill-step-url skill-final-check">
+                    {t('check.skill')} · {t(`check.${activeSkill.expect.kind}`)} · {preview(activeSkill.expect.value)}
+                  </div>
+                )}
               </div>
             )}
 
@@ -584,7 +593,7 @@ export function SkillDrawer({
                             v.placeholder ||
                             (v.default != null && v.default !== ''
                               ? String(v.default)
-                              : t('skill.varAutoInferHint'))
+                              : t(v.required ? 'skill.required' : 'skill.varAutoInferHint'))
                           }
                           onChange={(e) =>
                             handleFieldChange(
@@ -605,7 +614,7 @@ export function SkillDrawer({
                                 ? String(v.default)
                                 : isUrlOrTitle && activeTabInfo.url
                                 ? activeTabInfo.url
-                                : t('skill.varAutoInferHint'))
+                                : t(v.required ? 'skill.required' : 'skill.varAutoInferHint'))
                             }
                             onChange={(e) => handleFieldChange(v.name, e.target.value)}
                           />
@@ -770,11 +779,19 @@ export function SkillDrawer({
                         value={st.note ?? ''}
                         onChange={(e) => updateStep(idx, { note: e.target.value })}
                       />
+                      <SkillCheckEditor value={st.expect} onChange={expect => updateStep(idx, { expect })} />
                     </div>
                   </div>
                 ))}
               </div>
             </div>
+
+            {editingSkill && (
+              <div className="skill-edit-section">
+                <SkillCheckEditor scope="skill" value={editingSkill.expect}
+                  onChange={expect => setEditingSkill({ ...editingSkill, expect })} />
+              </div>
+            )}
 
             {/* 参数变量 */}
             <div className="skill-edit-section">
@@ -934,7 +951,7 @@ export function SkillDrawer({
                 <button
                   type="button"
                   className="btn primary skill-save-btn"
-                  disabled={saving}
+                  disabled={saving || !editingSkill || !validSkillChecks(editingSkill)}
                   onClick={handleSaveEdit}
                 >
                   {saving ? '…' : t('skill.saveChanges')}

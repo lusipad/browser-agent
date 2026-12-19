@@ -61,6 +61,42 @@ test('runTurn: 主模型明确判断完成且给出证据后通过', async t => 
   assert.match(sent[2], /订单号 123/);
 });
 
+test('语义技能按验收条件分段，先核验第 1 步再交付下一步，最后独立核验整项', async t => {
+  const { session, sent, replies } = scenario(t);
+  session.activeSkill = {
+    name: '报表', description: '准备报表', resolvedVars: [],
+    steps: [
+      { intent: '查询明细', expect: { kind: 'text', value: '查询完成' } },
+      { intent: '导出月报', expect: { kind: 'text', value: '导出完成' } },
+    ],
+    expect: { kind: 'visible', value: '#receipt' },
+  };
+  const checked: string[] = [];
+  t.mock.method(chrome.scripting, 'executeScript', async ({ args }) => {
+    if (args[0]?.kind) checked.push(args[0].value);
+    return [{ result: true }];
+  });
+  replies.push('已查到', '已导出');
+  assert.equal(await runTurn(session, '运行技能'), true);
+  assert.deepEqual(checked, ['查询完成', '导出完成', '#receipt']);
+  assert.equal(sent.length, 2);
+  assert.doesNotMatch(sent[0], /导出月报/);
+  assert.match(sent[1], /导出月报/);
+});
+
+test('语义技能的显式验收条件不能被模型的完成声明覆盖', async t => {
+  const { session, sent, replies } = scenario(t);
+  session.activeSkill = {
+    name: '确认', description: '核验', resolvedVars: [],
+    steps: [{ intent: '保存订单' }], expect: { kind: 'visible', value: '#receipt' },
+  };
+  t.mock.method(chrome.scripting, 'executeScript', async () => [{ result: null }]);
+  replies.push('已保存订单', '{"done":true,"reason":"已保存"}');
+  assert.equal(await runTurn(session, '运行技能'), false);
+  assert.equal(sent.length, 1);
+  assert.ok(session.timeline.some(i => i.kind === 'error' && i.text.includes('最终结果')));
+});
+
 test('runTurn: 校验器网络异常不可误报成功', async t => {
   const { session, cfg, replies, sent } = scenario(t);
   cfg.advanced.planning = true;
@@ -93,7 +129,8 @@ test('runTurn: 录制点击已派发但结果未确认时不重放也不推进',
   const { session, replies } = replay(t, { action: 'click', selector: '#save' });
   replies.push('{"done":false,"reason":"尚无订单号"}');
   let clicks = 0;
-  t.mock.method(chrome.scripting, 'executeScript', async ({ args }) => {
+  t.mock.method(chrome.scripting, 'executeScript', async ({ args, func }) => {
+    if (func.name === 'locateSkillTarget') return [{ result: { selector: '#save', repaired: false } }];
     if (args.includes('#save')) {
       clicks++;
       return [{ result: { ok: true } }];

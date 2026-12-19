@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BUILTIN_PRESET_SKILLS,
   parseImportedSkills,
+  resolveSkillCheck,
   resolveSkillSteps,
   resolveSkillTemplate,
   toSkillMeta,
@@ -65,6 +66,25 @@ test('skill: resolveSkillTemplate 模板替换变量', () => {
   const tpl = '在 {{site}} 搜索 {{keyword}} 并翻 {{pages}} 页';
   const res = resolveSkillTemplate(tpl, { site: 'GitHub', keyword: 'agent' });
   assert.equal(res, '在 GitHub 搜索 agent 并翻 {{pages}} 页');
+});
+
+test('技能 JSON 往返保留逐步与最终校验，按本次参数解析且不改模板', () => {
+  const raw = makeSkill('check', '订单', 1);
+  raw.steps[0].expect = { kind: 'text', value: '订单 {{keyword}}' };
+  raw.expect = { kind: 'url', value: 'https://shop.test/{{keyword}}' };
+  const [s] = parseImportedSkills(JSON.parse(JSON.stringify(raw)));
+  const variables = { keyword: 'A102' };
+  assert.deepEqual(resolveSkillSteps(s, variables)[0].expect, { kind: 'text', value: '订单 A102' });
+  assert.deepEqual(resolveSkillCheck(s.expect, variables, s.variables), { kind: 'url', value: 'https://shop.test/A102' });
+  assert.deepEqual(s.expect, raw.expect);
+  assert.deepEqual(s.steps[0].expect, raw.steps[0].expect);
+});
+
+test('无效的导入校验条件不能被静默忽略', () => {
+  for (const expect of [{ kind: 'javascript', value: 'doSomething()' }, { kind: 'visible', value: ' ' }, false]) {
+    assert.throws(() => parseImportedSkills({ name: '错误条件', steps: [{ intent: '执行', expect }] }));
+    assert.throws(() => parseImportedSkills({ name: '错误条件', steps: [], expect }));
+  }
 });
 
 test('skill: resolveSkillSteps 解析全部步骤的变量', () => {

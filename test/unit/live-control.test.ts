@@ -73,7 +73,8 @@ test('只引导也拦住技能重放，不写入表单', async t => {
   t.mock.method(chrome.storage.sync, 'get', async () => ({ config: cfg }));
   t.mock.method(chrome.tabs, 'get', async () => ({ id: 5, windowId: 1, url, active: true }));
   const commands: string[] = [];
-  t.mock.method(chrome.scripting, 'executeScript', async ({ args }) => {
+  t.mock.method(chrome.scripting, 'executeScript', async ({ args, func }) => {
+    if (func.name === 'locateSkillTarget') return [{ result: { selector: '#order', repaired: false } }];
     commands.push(args[0]);
     return [{ result: args[0] === 'live_target' ? { valid: true, meta: { url }, label: '单号' } : { ok: true } }];
   });

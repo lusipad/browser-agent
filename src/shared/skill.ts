@@ -25,6 +25,22 @@ export interface StepRecipe {
   rect?: { x: number; y: number; w: number; h: number };
   valueTemplate?: string;
   urlTemplate?: string;
+  /** 仅用于在录制来源内重新定位，不能作为执行授权。 */
+  target?: { tag: string; role?: string; label?: string; text?: string; placeholder?: string };
+}
+
+export interface SkillCheck {
+  kind: 'text' | 'url' | 'visible' | 'absent';
+  value: string;
+}
+
+export function parseSkillCheck(raw: unknown): SkillCheck | undefined {
+  if (raw == null) return undefined;
+  const { kind, value } = raw as SkillCheck;
+  if (!['text', 'url', 'visible', 'absent'].includes(kind) || typeof value !== 'string' || !value.trim()) {
+    throw new Error('Invalid skill check');
+  }
+  return { kind, value: value.trim() };
 }
 
 /** 技能步骤（语义化意图 + 可选 Level 0 确定性执行配方） */
@@ -37,6 +53,7 @@ export interface SkillStep {
   note?: string;
   /** 可选：确定性执行配方，存在且生效时触发 Level 0 极速直放 */
   recipe?: StepRecipe;
+  expect?: SkillCheck;
 }
 
 /** 技能定时调度配置 */
@@ -67,6 +84,7 @@ export interface Skill {
   version: number;
   variables: SkillVariable[];
   steps: SkillStep[];
+  expect?: SkillCheck;
   /** 定时运行配置 */
   schedule?: SkillSchedule;
   /** 来源对话 ID（用于溯源） */
@@ -141,6 +159,14 @@ export function resolveSkillTemplate(
   });
 }
 
+export function resolveSkillCheck(
+  check: SkillCheck | undefined,
+  variables: Record<string, string | number | boolean>,
+  definitions: SkillVariable[],
+): SkillCheck | undefined {
+  return check && { kind: check.kind, value: resolveSkillTemplate(check.value, variables, definitions) };
+}
+
 /** 解析技能步骤，替换所有变量模板（传入 variableDefs 保障智能推导与默认值生效） */
 export function resolveSkillSteps(
   skill: Skill,
@@ -150,6 +176,7 @@ export function resolveSkillSteps(
     intent: resolveSkillTemplate(step.intent, variables, skill.variables),
     url: step.url ? resolveSkillTemplate(step.url, variables, skill.variables) : undefined,
     note: step.note ? resolveSkillTemplate(step.note, variables, skill.variables) : undefined,
+    expect: resolveSkillCheck(step.expect, variables, skill.variables),
     recipe: step.recipe
       ? {
           ...step.recipe,
@@ -191,6 +218,7 @@ export function parseImportedSkills(raw: unknown): Skill[] {
             intent: String(s.intent ?? ''),
             url: s.url ? String(s.url) : undefined,
             note: s.note ? String(s.note) : undefined,
+            expect: parseSkillCheck(s.expect),
           }))
         : [];
 
@@ -218,6 +246,7 @@ export function parseImportedSkills(raw: unknown): Skill[] {
         version: Number(obj.version ?? 1),
         variables,
         steps,
+        expect: parseSkillCheck(obj.expect),
         schedule,
         pinned: !!obj.pinned,
         createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : now,

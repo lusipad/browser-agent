@@ -1,7 +1,7 @@
 // 技能定时执行调度器：基于 chrome.alarms 周期/定时唤起与系统通知
 import { loadConfig } from '../shared/settings';
 import type { Skill, SkillSchedule } from '../shared/skill';
-import { resolveSkillSteps } from '../shared/skill';
+import { resolveSkillCheck, resolveSkillSteps } from '../shared/skill';
 import { loadAllSkills, loadSkill, onSkillsChange, saveSkill } from '../shared/skillsStore';
 import { runTurn } from './agent';
 import { Session } from './session';
@@ -163,11 +163,14 @@ export async function runScheduledSkill(skillId: string): Promise<boolean> {
       }
     }
 
+    const missing = skill.variables.find(v => v.required && !String(resolvedVars[v.name] ?? '').trim());
+    if (missing) throw new Error(session.t('bg.skillMissingParameter', [missing.label || missing.name]));
     const resolvedSteps = resolveSkillSteps(skill, resolvedVars);
     session.activeSkill = {
       name: skill.name,
       description: skill.description,
       steps: resolvedSteps,
+      expect: resolveSkillCheck(skill.expect, resolvedVars, skill.variables),
       resolvedVars: displayVars,
     };
 

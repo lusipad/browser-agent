@@ -1,6 +1,14 @@
 // 后台面向用户的文案（agent 状态/错误、权限授权卡片、释放控制提示）。
 // 只翻译“展示给用户”的字符串；发给模型的英文（工具描述、tool_result、系统提示）保持不变。
 export const backgroundDict = {
+  'bg.skillStep': { zh: '第 {0} 步', en: 'Step {0}' },
+  'bg.skillInvalidCheck': { zh: '{0}的校验条件无效或缺少参数，请检查技能设置。', en: 'The check for {0} is invalid or missing a value. Review the skill settings.' },
+  'bg.skillMissingParameter': { zh: '技能缺少必填参数“{0}”，请填写后再运行。', en: 'Provide the required parameter “{0}” before running the skill.' },
+  'bg.skillFinal': { zh: '最终结果', en: 'Final result' },
+  'bg.skillCheckPassed': { zh: '{0}校验通过 · {1}', en: '{0} verified · {1}' },
+  'bg.skillCheckFailed': { zh: '{0}校验未通过 · {1}。已停止，请核对页面，避免重复操作。', en: '{0} could not be verified · {1}. Stopped to avoid repeating an action.' },
+  'bg.skillRepaired': { zh: '第 {0} 步已根据录制信息修复定位，仅用于本次运行。', en: 'Step {0} matched a replacement control using recorded details for this run.' },
+  'bg.skillTargetMissing': { zh: '第 {0} 步无法唯一定位原控件，已停止，未派发该动作。', en: 'Step {0} could not identify a unique control. Stopped before dispatch.' },
   'live.thinking': { zh: '正在判断下一步', en: 'Choosing the next step' },
   'live.click': { zh: '点击', en: 'Click' },
   'live.input': { zh: '填写', en: 'Fill in' },

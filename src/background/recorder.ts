@@ -14,12 +14,14 @@ export function inPageRecorder(): void {
     let text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100);
     const placeholder = (el as HTMLInputElement).placeholder || undefined;
     const ariaLabel = el.getAttribute('aria-label') || el.getAttribute('title') || undefined;
-    let label: string | undefined = undefined;
-    if (el.id) {
-      const lbl = document.querySelector(`label[for="${el.id}"]`);
-      if (lbl) label = (lbl.textContent || '').trim().slice(0, 80);
-    }
+    const label = (el as HTMLInputElement).labels?.[0]?.textContent?.trim().slice(0, 80);
     const isPassword = (el as HTMLInputElement).type === 'password';
+    // 敏感控件只记录步骤类型，不能把字段值、原始文案或选择器传给技能生成模型。
+    const hints = [el.id, el.getAttribute('name'), el.getAttribute('autocomplete'), ariaLabel, label, placeholder];
+    if (isPassword || (el.matches('input,textarea') &&
+        /password|one-time-code|otp|passcode|verification[-_ ]?code|cc-(number|csc)|cvv|验证码|密码|口令/i.test(hints.join(' ')))) {
+      return { tag, isPassword };
+    }
     const role = el.getAttribute('role') || undefined;
 
     // 如果当前元素本身无文字，向上找一层按钮或链接文字
@@ -141,9 +143,10 @@ export function inPageRecorder(): void {
     if (target.type === 'file') return;
 
     clearTimeout(inputTimer);
+    // 防抖等待期间用户可能切换“显示密码”，在原始输入事件上判断并脱敏。
+    const desc = describeElement(target);
+    const val = desc?.isPassword ? '{{password}}' : desc?.selector ? String(target.value).trim() : '{{redacted}}';
     inputTimer = setTimeout(() => {
-      const desc = describeElement(target);
-      const val = desc?.isPassword ? '{{password}}' : String(target.value).trim();
       emitAction({
         type: 'input',
         url: location.href,

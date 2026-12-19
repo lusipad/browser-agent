@@ -30,6 +30,8 @@ export class LiveControl {
 
   checkpoint(): SavedControls {
     const { mode, phase } = this.state;
+    // 录制技能的参数与派发状态只保存在当前运行中，不得把技能描述当作可重放的任务。
+    if (this.session.activeSkill) return { mode };
     return phase === 'paused' || phase === 'takeover' ? { mode, phase, goal: this.goal } : { mode };
   }
 

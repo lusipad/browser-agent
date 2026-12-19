@@ -730,6 +730,8 @@ nav {
 .skills-top-actions {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
   flex-shrink: 0;
 }
 
@@ -1006,6 +1008,7 @@ nav {
 
 .step-fields {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1013,6 +1016,27 @@ nav {
 
 .step-intent {
   width: 100%;
+  resize: vertical;
+}
+
+.step-fields .grid-2col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.step-fields .input-text,
+.skills-editor .skill-check .input-text {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 7px 8px;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.skills-editor .skill-check [aria-invalid="true"] {
+  border-color: var(--err);
 }
 
 .step-actions {
@@ -1048,8 +1072,59 @@ nav {
 
 .skills-editor-footer {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   padding-top: 10px;
+}
+
+.skills-editor-footer .primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: white;
+}
+
+.skills-editor-footer .btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.skill-import-preview {
+  width: min(560px, 92vw);
+  padding: 22px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.skill-import-preview::backdrop {
+  background: #10182870;
+}
+
+.skill-import-preview h3 { margin: 0; }
+.skill-import-preview p { color: var(--text-dim); }
+.skill-import-preview .skills-editor-footer { justify-content: flex-end; }
+.skill-import-list {
+  max-height: 55vh;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.skill-import-list article { padding: 16px; }
+.skill-import-list article + article { border-top: 1px solid var(--border); }
+.skill-import-list p { margin: 4px 0; }
+.skill-import-list ol { padding-left: 20px; margin-bottom: 6px; }
+.skill-import-list li + li { margin-top: 8px; }
+
+@media (max-width: 960px) {
+  .skills-layout { grid-template-columns: minmax(0, 1fr); }
+  .skills-nav { max-height: 175px; }
+}
+
+@media (max-width: 650px) {
+  .skill-editor-form .grid-2col { grid-template-columns: minmax(0, 1fr); }
 }
 
 .skills-nav-item.pinned {

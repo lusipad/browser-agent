@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { parseImportedSkills, type Skill, type SkillSchedule, type SkillStep, type SkillVariable } from '../../shared/skill';
-import { deleteSkill, installPresetSkills, loadAllSkills, onSkillsChange, saveSkill, togglePinSkill } from '../../shared/skillsStore';
+import { deleteSkill, installPresetSkills, listSkills, loadAllSkills, MAX_SKILLS, onSkillsChange, saveSkill, togglePinSkill } from '../../shared/skillsStore';
+import { formatSkillMarkdown, parseSkillMarkdown } from '../../shared/skillMarkdown';
+import { SkillCheckEditor, validSkillChecks } from '../../shared/SkillCheckEditor';
 import { uid } from '../../shared/util';
 import { useT } from '../../shared/i18nReact';
 import { Field, Toggle } from './common';
@@ -13,6 +15,14 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
   const [savedNotice, setSavedNotice] = useState(false);
   const [searchKeyword, setSearchKeyword] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewRef = useRef<HTMLDialogElement>(null);
+  const [pending, setPending] = useState<Skill[]>([]);
+  const [importing, setImporting] = useState(false);
+  const checksValid = !!editing && validSkillChecks(editing);
+
+  useEffect(() => {
+    if (pending.length) previewRef.current?.showModal();
+  }, [pending]);
 
   useEffect(() => {
     void loadAllSkills().then((list) => {
@@ -94,7 +104,7 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
   }
 
   async function handleSave() {
-    if (!editing) return;
+    if (!editing || !checksValid) return;
     const next: Skill = {
       ...editing,
       updatedAt: Date.now(),
@@ -123,7 +133,7 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
   const [testingRun, setTestingRun] = useState(false);
 
   async function handleTestRun() {
-    if (!editing || testingRun) return;
+    if (!editing || !checksValid || testingRun) return;
     setTestingRun(true);
     try {
       await handleSave();
@@ -156,51 +166,73 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
     }
   }
 
+  function download(filename: string, text: string, type = 'application/json') {
+    const blob = new Blob([text], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   function handleExportAll() {
-    const blob = new Blob([JSON.stringify(skills, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `browser-agent-skills-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    download(`browser-agent-skills-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(skills, null, 2));
   }
 
-  function handleExportOne(skill: Skill) {
-    const blob = new Blob([JSON.stringify(skill, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `skill-${skill.name.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  function handleExportMarkdown(skill: Skill) {
+    try {
+      download('SKILL.md', formatSkillMarkdown(skill), 'text/markdown;charset=utf-8');
+    } catch (error) {
+      alert(t('opt.skills.exportMdFail') + (error instanceof Error ? '\n' + error.message : ''));
+    }
   }
 
-  function handleImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleImportFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const raw = JSON.parse(String(reader.result));
-        const toImport = parseImportedSkills(raw);
-        if (toImport.length > 0) {
-          for (const sk of toImport) {
-            await saveSkill(sk);
-          }
-          alert(t('opt.skills.importSuccess', [toImport.length]));
-          const list = await loadAllSkills();
-          setSkills(list);
-          if (list.length) selectSkill(list[0]);
-        } else {
-          alert(t('opt.skills.importFail'));
-        }
-      } catch {
+    e.target.value = '';
+    const markdown = /\.md$/i.test(file.name);
+    try {
+      const text = await file.text();
+      const items = markdown ? [parseSkillMarkdown(text)] : parseImportedSkills(JSON.parse(text));
+      if (!items.length || items.some(s => !validSkillChecks(s))) {
         alert(t('opt.skills.importFail'));
+        return;
       }
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    };
-    reader.readAsText(file);
+      setPending(items);
+    } catch (error) {
+      alert(markdown ? t('opt.skills.importMdFail') + (error instanceof Error ? '\n' + error.message : '') : t('opt.skills.importFail'));
+    }
+  }
+
+  async function confirmImport() {
+    if (importing || !pending.length) return;
+    setImporting(true);
+    try {
+      if ((await listSkills()).length + pending.length > MAX_SKILLS) {
+        alert(t('opt.skills.importLimit', [MAX_SKILLS]));
+        return;
+      }
+      const copies = pending.map(s => ({
+        ...s,
+        id: uid('skill'),
+        schedule: s.schedule ? { ...s.schedule, enabled: false, lastRunAt: undefined, lastStatus: undefined, lastError: undefined } : undefined,
+      }));
+      for (const skill of copies) await saveSkill(skill);
+      const list = await loadAllSkills();
+      setPending([]);
+      setSkills(list);
+      if (!copies.every(copy => list.some(s => s.id === copy.id))) {
+        alert(t('opt.skills.importWriteFail'));
+        return;
+      }
+      setSearchKeyword('');
+      selectSkill(list.find(s => s.id === copies[0].id)!);
+      alert(t('opt.skills.importSuccess', [copies.length]));
+    } finally {
+      setImporting(false);
+    }
   }
 
   // 变量操作
@@ -290,13 +322,55 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
           </button>
           <input
             ref={fileInputRef}
+            data-skill-import
             type="file"
-            accept=".json"
+            accept=".md,.json"
             style={{ display: 'none' }}
             onChange={handleImportFile}
           />
         </div>
       </div>
+
+      {pending.length > 0 && (
+        <dialog ref={previewRef} className="skill-import-preview" aria-labelledby="skill-import-title"
+          onCancel={e => importing ? e.preventDefault() : setPending([])}>
+          <h3 id="skill-import-title">{t('opt.skills.preview')}</h3>
+          <p>{t('opt.skills.importHint')}</p>
+          <div className="skill-import-list">
+            {pending.map((s, index) => (
+              <article key={index}>
+                <strong>{s.name}</strong>
+                <p>{s.description}</p>
+                {s.variables.length > 0 && (
+                  <p>{t('opt.skills.vars')} · {s.variables.map(v => {
+                    const name = v.label && v.name !== v.label ? `${v.label} (${v.name})` : v.name;
+                    return v.default == null || v.default === '' ? name : `${name} = ${v.default}`;
+                  }).join(', ')}</p>
+                )}
+                <ol>
+                  {s.steps.map((step, i) => (
+                    <li key={i}>
+                      {step.intent}
+                      {step.url && <div>{step.url}</div>}
+                      {step.note && <div>{step.note}</div>}
+                      {step.expect && <div>{t(`check.${step.expect.kind}`)} · {step.expect.value}</div>}
+                    </li>
+                  ))}
+                </ol>
+                {s.expect && <p>{t('check.skill')} · {t(`check.${s.expect.kind}`)} · {s.expect.value}</p>}
+              </article>
+            ))}
+          </div>
+          <div className="skills-editor-footer">
+            <button className="btn" data-skill-import-cancel disabled={importing} onClick={() => setPending([])}>
+              {t('opt.skills.importCancel')}
+            </button>
+            <button className="btn primary" data-skill-import-confirm disabled={importing} onClick={confirmImport}>
+              {t('opt.skills.importAsNew', [pending.length])}
+            </button>
+          </div>
+        </dialog>
+      )}
 
       <div className="skills-layout">
         {/* 左侧：技能列表 */}
@@ -351,7 +425,7 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
                       {s.pinned && <span className="skill-pinned-tag">{t('opt.skills.pin')}</span>}
                     </div>
                     <div className="skills-nav-meta">
-                      {s.steps.length} 步 · {s.variables.length} 变量
+                      {t('opt.skills.stepStats', [s.steps.length, s.variables.length])}
                     </div>
                   </div>
                 </li>
@@ -520,8 +594,8 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
                       <div key={idx} className="skill-step-row">
                         <div className="step-badge">{idx + 1}</div>
                         <div className="step-fields">
-                          <input
-                            type="text"
+                          <textarea
+                            rows={2}
                             className="input-text step-intent"
                             placeholder={t('opt.skills.stepIntent')}
                             value={st.intent}
@@ -543,6 +617,7 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
                               onChange={(e) => updateStep(idx, { note: e.target.value })}
                             />
                           </div>
+                          <SkillCheckEditor value={st.expect} onChange={expect => updateStep(idx, { expect })} />
                         </div>
                         <div className="step-actions">
                           <button
@@ -571,6 +646,10 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
                     ))}
                   </div>
                 )}
+              </div>
+
+              <div className="card">
+                <SkillCheckEditor scope="skill" value={editing.expect} onChange={expect => setEditing({ ...editing, expect })} />
               </div>
 
               {/* 定时调度与自动化运行 */}
@@ -655,7 +734,7 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
                       <button
                         type="button"
                         className="btn secondary"
-                        disabled={testingRun}
+                        disabled={testingRun || !checksValid}
                         onClick={handleTestRun}
                       >
                         {testingRun ? t('opt.skills.runningTest') : t('opt.skills.runTestBtn')}
@@ -671,16 +750,22 @@ export function SkillsPanel({ initialSkillId }: { initialSkillId?: string | null
 
               {/* 底部操作 */}
               <div className="skills-editor-footer">
-                <button className="btn primary" onClick={handleSave}>
+                <button className="btn primary" disabled={!checksValid} onClick={handleSave}>
                   {t('opt.skills.save')}
                 </button>
-                <button className="btn secondary" onClick={() => handleExportOne(editing)}>
+                <button className="btn secondary" disabled={!checksValid} onClick={() => download(
+                  `skill-${editing.name.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}.json`, JSON.stringify(editing, null, 2)
+                )}>
                   {t('opt.skills.exportOne')}
+                </button>
+                <button className="btn secondary" data-skill-export-md disabled={!checksValid} onClick={() => handleExportMarkdown(editing)}>
+                  {t('opt.skills.exportMd')}
                 </button>
                 <button className="btn danger" onClick={() => handleDelete(editing.id)}>
                   {t('opt.skills.delete')}
                 </button>
               </div>
+              <span className="field-hint">{t('opt.skills.exportMdHint')}</span>
             </div>
           ) : (
             <div className="skills-empty-detail">

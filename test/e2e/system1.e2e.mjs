@@ -68,9 +68,8 @@ before(async () => {
     args: ['--window-size=1100,920', `--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
   });
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker', { timeout: 10000 });
-  panel = await browser.newPage();
-  await panel.goto(new URL('/options.html', worker.url()).href);
-  await panel.waitForFunction(async () => !!(await chrome.storage.sync.get('config')).config, null, { timeout: 5000 });
+  panel = browser.pages()[0];
+  await panel.waitForURL(new URL('/options.html', worker.url()).href, { timeout: 10000 });
   page = await browser.newPage();
 });
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../shared/i18nReact';
 import type { LiveCommand, LiveMode, LiveState, RegionSnippet } from '../../shared/types';
 import type { SkillMeta } from '../../shared/skill';
+import { matchSkills } from '../../shared/skillMatch';
 
 interface Props {
   running: boolean;
@@ -75,7 +76,19 @@ export function Composer(props: Props) {
   const t = useT();
   const [text, setText] = useState('');
   const [slashIndex, setSlashIndex] = useState(0);
+  const [composing, setComposing] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const reviewing = useRef(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    // 关闭技能抽屉时保留草稿，真正开始执行后才清空。
+    if (props.running && reviewing.current) {
+      reviewing.current = false;
+      setText('');
+      if (taRef.current) taRef.current.style.height = 'auto';
+    }
+  }, [props.running]);
 
   useEffect(() => {
     if (props.draftText) {
@@ -104,6 +117,8 @@ export function Composer(props: Props) {
 
   const slashMatch = text.startsWith('/') ? text.slice(1).trim().toLowerCase() : null;
   const isSlashMode = slashMatch !== null && !props.running;
+  const suggestions = props.running || props.region || composing || dismissed || isSlashMode
+    ? [] : matchSkills(text, props.skills ?? []);
 
   const builtinCommands = [
     {
@@ -225,6 +240,11 @@ export function Composer(props: Props) {
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Escape' && suggestions.length) {
+      e.preventDefault();
+      setDismissed(true);
+      return;
+    }
     if (isSlashMode && combinedItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -263,6 +283,27 @@ export function Composer(props: Props) {
   return (
     <div className="composer-container">
       <LiveControls {...props} />
+      {suggestions.length > 0 && (
+        <div className="skill-suggestions" role="group" aria-label={t('composer.matches')}>
+          <div className="skill-suggestions-head">
+            {t('composer.matches')}
+            <button type="button" data-dismiss-matches="" aria-label={t('composer.dismissMatches')}
+              title={t('composer.dismissMatches')} onClick={() => { setDismissed(true); taRef.current?.focus(); }}>×</button>
+          </div>
+          {suggestions.map(skill => (
+            <button type="button" key={skill.id} data-skill-match={skill.id}
+              title={[skill.name, skill.description].filter(Boolean).join('\n')}
+              onClick={() => { reviewing.current = true; props.onSelectSkill?.(skill.id); }}>
+              <span aria-hidden="true">{skill.icon || '⚡'}</span>
+              <span className="skill-suggestion-copy">
+                <strong>{skill.name}</strong>
+                {skill.description && <span>{skill.description}</span>}
+              </span>
+              <span className="skill-suggestion-review">{t('composer.reviewSkill')} ›</span>
+            </button>
+          ))}
+        </div>
+      )}
       {props.region && (
         <div className="composer-region-chip">
           <img
@@ -336,6 +377,8 @@ export function Composer(props: Props) {
           title={t('composer.shortcuts')}
           aria-label={sendLabel}
           value={text}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           placeholder={
             props.running
               ? t('live.placeholder')
@@ -346,6 +389,8 @@ export function Composer(props: Props) {
               : t('composer.placeholder')
           }
           onChange={(e) => {
+            setDismissed(false);
+            reviewing.current = false;
             setText(e.target.value);
             autosize();
           }}

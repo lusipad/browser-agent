@@ -116,6 +116,10 @@ npm run build        # outputs to dist/
 
 ---
 
+## Skills in v0.11
+
+Describe your task to see local skill suggestions. Review parameters before running. Recorded steps can recover a unique matching control on the same origin. Configure checks for individual steps or the final page, and exchange [single-file SKILL.md instructions](docs/examples/order-status/SKILL.md) from Skills settings.
+
 ## Live control in v0.10
 
 Choose **Auto**, **Step by step**, or **Guide only** above the composer. A blue pointer previews the target. Type an updated instruction and press Enter during a run. Press Escape, click or scroll during a page preview to take over. Resume asks for a new decision. Already dispatched actions cannot be undone.

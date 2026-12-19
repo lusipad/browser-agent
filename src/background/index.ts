@@ -13,7 +13,7 @@ import { inPageRecorder } from './recorder';
 import { inPageRegionSelector } from './regionSelector';
 
 import { captureRegionScreenshot } from './screenshot';
-import { resolveSkillSteps } from '../shared/skill';
+import { resolveSkillCheck, resolveSkillSteps } from '../shared/skill';
 import { Session } from './session';
 import { defaultEnabledBindingId, isBindingEnabled } from '../shared/models';
 import { activeTabIn, pickTargetTab, ungroupAgentTabs } from './tabs';
@@ -115,8 +115,21 @@ async function archiveCurrent(s: Session): Promise<void> {
 
 function startTask(s: Session, text: string, options?: Parameters<typeof runTurn>[2]) {
   const goal = s.activeSkill?.description || text || [...s.timeline].reverse().find(item => item.kind === 'user')?.text || '';
-  void s.live.start(goal, (instruction, restarted) =>
-    restarted ? panelTurn(s, instruction, { restarted }) : panelTurn(s, text, options));
+  let skill = s.activeSkill;
+  let verified = 0;
+  void s.live.start(goal, async (instruction, restarted) => {
+    if (restarted && instruction !== goal) skill = null;
+    s.activeSkill = skill;
+    s.activeSkillStepIndex = verified;
+    try {
+      if (restarted) await panelTurn(s, instruction, { restarted });
+      else await panelTurn(s, text, options);
+    } finally {
+      verified = skill ? s.activeSkillStepIndex : 0;
+      s.activeSkill = null;
+      s.activeSkillStepIndex = 0;
+    }
+  });
 }
 
 async function panelTurn(s: Session, text: string, options?: Parameters<typeof runTurn>[2]) {
@@ -126,8 +139,6 @@ async function panelTurn(s: Session, text: string, options?: Parameters<typeof r
     }
     if (!s.aborted) await runTurn(s, text, options);
   } finally {
-    s.activeSkill = null;
-    s.activeSkillStepIndex = 0;
     void pushConversations(s);
   }
 }
@@ -322,12 +333,18 @@ chrome.runtime.onConnect.addListener((port) => {
                   }
                 }
 
+                const missing = skill.variables.find(v => v.required && !String(resolvedVars[v.name] ?? '').trim());
+                if (missing) {
+                  bound.error(bound.t('bg.skillMissingParameter', [missing.label || missing.name]));
+                  break;
+                }
                 const resolvedSteps = resolveSkillSteps(skill, resolvedVars);
                 if (bound.running || bound.live.busy) break;
                 bound.activeSkill = {
                   name: skill.name,
                   description: skill.description,
                   steps: resolvedSteps,
+                  expect: resolveSkillCheck(skill.expect, resolvedVars, skill.variables),
                   resolvedVars: displayVars,
                 };
                 bound.activeSkillStepIndex = 0;

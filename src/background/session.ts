@@ -13,7 +13,7 @@ import { resolveLang, translate, type MsgKey } from '../shared/i18n';
 import { resolveModelBinding } from '../shared/models';
 import { defaultEnabledBindingId, isBindingEnabled } from '../shared/models';
 import { deriveTitle, uid } from '../shared/util';
-import type { SkillStep } from '../shared/skill';
+import type { SkillCheck, SkillStep } from '../shared/skill';
 import type { GifFrame } from './gif';
 import type { ArchivedConv } from './history';
 import type { ApprovalHost } from './permissions';
@@ -25,6 +25,9 @@ export interface ActiveSkill {
   name: string;
   description: string;
   steps: SkillStep[];
+  expect?: SkillCheck;
+  /** 录制动作可能已派发，中断恢复时只复查结果。 */
+  awaitingCheck?: boolean;
   resolvedVars: [string, string][];
 }
 

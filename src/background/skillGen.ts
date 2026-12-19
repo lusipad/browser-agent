@@ -1,6 +1,7 @@
 // 技能生成：从对话轨迹中提取 tool_use 序列，调用 LLM 生成语义化 SKILL 定义
 import { openaiStream } from '../providers';
 import type { Skill, SkillStep, SkillVariable } from '../shared/skill';
+import { parseSkillCheck, resolveSkillTemplate } from '../shared/skill';
 import type { ChatMessage, DemonstratedAction, TextBlock, ToolUseBlock, ToolResultBlock } from '../shared/types';
 import { textOfBlocks, truncate, uid } from '../shared/util';
 import type { Session } from './session';
@@ -36,6 +37,10 @@ export function extractTrajectory(messages: ChatMessage[]): string {
   return lines.join('\n');
 }
 
+const CHECK_RULES = `Optionally add "expect" to a step or the whole skill when a successful tool result or recorded navigation shows the outcome.
+Use {"kind":"text","value":"exact visible confirmation"} or {"kind":"url","value":"full observed HTTP(S) URL"}.
+Omit checks without evidence. Never invent confirmation text, infer success from a click, or include secrets.`;
+
 const SKILL_GEN_PROMPT = `You are a workflow extraction engine. Given a recorded browser agent trajectory (sequence of tool calls and results), produce a reusable SKILL definition in JSON.
 
 Rules:
@@ -47,7 +52,8 @@ Rules:
 6. Merge repeated operations (like pagination) into a single step with a note like "repeat until page {{max_pages}}".
 7. Keep steps concise — typically 3–8 steps for most tasks.
 8. Choose an appropriate emoji icon for the skill.
-9. Output ONLY valid JSON matching this schema, no prose:
+9. ${CHECK_RULES}
+10. Output ONLY valid JSON matching this schema, no prose:
 
 {
   "name": "string",
@@ -91,7 +97,10 @@ export async function generateSkill(session: Session): Promise<Skill> {
   });
 
   const text = textOfBlocks(result.blocks).trim();
-  return parseSkillJson(text, session.conversationId);
+  const evidence = session.messages.flatMap(m => m.content)
+    .filter((b): b is ToolResultBlock => b.type === 'tool_result' && !b.isError)
+    .map(b => textOfBlocks(b.content));
+  return parseSkillJson(text, session.conversationId, evidence);
 }
 
 const DEMO_SKILL_GEN_PROMPT = `You are an expert workflow learning engine.
@@ -106,7 +115,8 @@ Rules:
    - Set "required": false.
 3. NOISE CLEANING: Humans often hesitate, click into inputs multiple times, or do redundant scrolling. Merge consecutive inputs into the final value, eliminate useless clicks, and keep the workflow streamlined (typically 3–8 concise steps).
 4. EMOJI: Pick an expressive emoji matching the task.
-5. JSON OUTPUT ONLY matching this schema, no extra text:
+5. ${CHECK_RULES}
+6. JSON OUTPUT ONLY matching this schema, no extra text:
 {
   "name": "string",
   "description": "string",
@@ -150,7 +160,8 @@ export async function generateSkillFromDemonstration(session: Session): Promise<
   });
 
   const text = textOfBlocks(result.blocks).trim();
-  const skill = parseSkillJson(text, session.conversationId);
+  const evidence = session.recordedActions.filter(a => a.type === 'navigate').map(a => a.url);
+  const skill = parseSkillJson(text, session.conversationId, evidence);
   return attachRecipesToSkill(skill, session.recordedActions);
 }
 
@@ -167,6 +178,7 @@ export function attachRecipesToSkill(skill: Skill, actions: DemonstratedAction[]
       cur.type === 'input' &&
       next &&
       next.type === 'input' &&
+      cur.url === next.url &&
       cur.target?.selector &&
       cur.target.selector === next.target?.selector
     ) {
@@ -181,23 +193,36 @@ export function attachRecipesToSkill(skill: Skill, actions: DemonstratedAction[]
   for (let i = 0; i < skill.steps.length; i++) {
     const step = skill.steps[i];
     const act = cleaned[i];
-    if (act) {
-      step.recipe = {
-        action: act.type,
-        selector: act.target?.selector,
-        point: act.target?.point,
-        rect: act.target?.rect,
-        valueTemplate: act.value,
-        urlTemplate: act.url,
-      };
+    if (act.type === 'navigate') {
+      const template = step.url && resolveSkillTemplate(step.url, {}, skill.variables) === act.url ? step.url : act.url;
+      step.recipe = { action: 'navigate', urlTemplate: template };
+      continue;
     }
+    const target = act.target;
+    if (act.type === 'upload' || !target?.selector || target.isPassword) continue;
+    const { tag, role, label, placeholder, selector, point, rect } = target;
+    if (/password|one-time-code|otp|passcode|verification[-_ ]?code|cc-(number|csc)|cvv|验证码|密码|口令/i
+      .test([label, placeholder, selector].join(' '))) continue;
+
+    let valueTemplate: string | undefined;
+    if (act.type === 'input') {
+      // 同一录制值可能对应多个参数，必须能与当前步骤中的变量唯一对应。
+      const vars = skill.variables.filter(v => step.intent.includes(`{{${v.name}}}`) &&
+        (act.value === `{{${v.name}}}` || (v.default != null && String(v.default) === act.value)));
+      if (vars.length !== 1 || !act.value) continue;
+      valueTemplate = `{{${vars[0].name}}}`;
+    }
+    step.recipe = {
+      action: act.type, selector, point, rect, valueTemplate, urlTemplate: act.url,
+      target: { tag, role, label, placeholder, text: act.type === 'click' ? target.text : undefined },
+    };
   }
 
   return skill;
 }
 
 /** 解析 LLM 返回的 JSON，构造完整 Skill 对象 */
-export function parseSkillJson(text: string, sourceConvId?: string): Skill {
+export function parseSkillJson(text: string, sourceConvId?: string, evidence?: string[]): Skill {
   // 提取 JSON（可能被 ```json ... ``` 包裹）
   const jsonMatch = text.match(/```json\s*([\s\S]*?)```/) || text.match(/\{[\s\S]*\}/);
   if (!jsonMatch) throw new Error('No JSON found in LLM response');
@@ -214,10 +239,23 @@ export function parseSkillJson(text: string, sourceConvId?: string): Skill {
     placeholder: v.placeholder || (v.default != null && v.default !== '' ? String(v.default) : '留空由智能体根据页面自主推导'),
   }));
 
+  function observedCheck(rawCheck: unknown) {
+    const check = parseSkillCheck(rawCheck);
+    if (!check) return;
+    const value = resolveSkillTemplate(check.value, {}, variables);
+    if (check.kind !== 'text' && !(check.kind === 'url' && /^https?:\/\//i.test(value) && URL.canParse(value))) {
+      throw new Error('Expected a text or HTTP(S) URL check');
+    }
+    if (evidence && !evidence.some(item => check.kind === 'url'
+      ? item.split(/[\s"'<>]/).includes(value) : item.includes(value))) return;
+    return check;
+  }
+
   const steps: SkillStep[] = (raw.steps ?? []).map((s: any) => ({
     intent: String(s.intent ?? ''),
     url: s.url || undefined,
     note: s.note || undefined,
+    expect: observedCheck(s.expect),
   }));
 
   return {
@@ -228,6 +266,7 @@ export function parseSkillJson(text: string, sourceConvId?: string): Skill {
     version: 1,
     variables,
     steps,
+    expect: observedCheck(raw.expect),
     sourceConvId,
     createdAt: now,
     updatedAt: now,

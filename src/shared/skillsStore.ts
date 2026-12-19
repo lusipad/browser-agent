@@ -5,7 +5,7 @@ import { readSynced, removeSynced, writeSynced } from './syncStorage';
 
 const INDEX_KEY = 'skill_index';
 const skillKey = (id: string) => `skill:${id}`;
-const MAX_SKILLS = 50;
+export const MAX_SKILLS = 50;
 
 /** 检查并清洗技能中的敏感字符串（如误将 API Key 或 Token 填为变量默认值） */
 function sanitizeSkillSecrets(skill: Skill): Skill {

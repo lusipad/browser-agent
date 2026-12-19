@@ -952,6 +952,65 @@ body {
   }
 }
 
+.skill-suggestions {
+  margin: 6px 10px 0;
+  font-size: 12px;
+}
+.skill-suggestions-head,
+.skill-suggestions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.skill-suggestions-head {
+  justify-content: space-between;
+  color: var(--text-dim);
+  padding-left: 6px;
+}
+.skill-suggestions button {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 4px 7px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.skill-suggestions button:hover,
+.skill-suggestions button:focus-visible {
+  background: var(--accent-soft);
+}
+.skill-suggestions-head button {
+  font-size: 17px;
+  line-height: 1;
+}
+.skill-suggestions [data-skill-match] {
+  width: 100%;
+  line-height: 1.45;
+  background: var(--bg-soft);
+}
+.skill-suggestions [data-skill-match] + button {
+  margin-top: 4px;
+}
+.skill-suggestion-copy {
+  min-width: 0;
+  flex: 1;
+}
+.skill-suggestion-copy > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skill-suggestion-copy span {
+  color: var(--text-dim);
+}
+.skill-suggestion-review {
+  color: var(--accent);
+  white-space: nowrap;
+}
+
 .composer-region-chip {
   display: flex;
   align-items: center;
@@ -1412,6 +1471,19 @@ body {
 
 .skill-steps-preview {
   margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+
+.skill-run-view,
+.skill-drawer .skill-edit-view {
+  padding: 12px;
+}
+
+.skill-final-check {
+  margin-top: 10px;
+  border-left: 2px solid var(--accent);
+  padding: 5px 8px;
+  background: var(--bg-soft);
 }
 
 .skill-steps-list {

@@ -14,6 +14,8 @@ import './i18n.test';
 import './registry.test';
 import './session.test';
 import './skill.test';
+import './skill-match.test';
+import './skill-markdown.test';
 import './sync.test';
 import './scheduler.test';
 import './intervention.test';

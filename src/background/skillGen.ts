@@ -175,6 +175,9 @@ export function attachRecipesToSkill(skill: Skill, actions: DemonstratedAction[]
     cleaned.push(cur);
   }
 
+  // 模型可能合并、删减示教步骤。无法一一对应时仅保留语义步骤。
+  if (cleaned.length !== skill.steps.length) return skill;
+
   for (let i = 0; i < skill.steps.length; i++) {
     const step = skill.steps[i];
     const act = cleaned[i];

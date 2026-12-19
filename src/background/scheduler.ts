@@ -121,7 +121,8 @@ export async function runScheduledSkill(skillId: string): Promise<boolean> {
       targetWindowId = createdWin.id!;
     }
 
-    const session = await Session.restore(targetWindowId, cfg);
+    // 定时运行没有交互面板，不应复用其他会话的临时授权、对话或覆盖其历史。
+    const session = new Session(targetWindowId, cfg, true);
 
     // 打开静默背景标签页供技能执行
     const tab = await chrome.tabs.create({
@@ -171,14 +172,9 @@ export async function runScheduledSkill(skillId: string): Promise<boolean> {
     };
 
     const taskText = session.t('skill.executing', [skill.name]);
-    await runTurn(session, taskText);
-
-    // 检查是否有致命错误
-    const hasError = session.timeline.some((it) => it.kind === 'error');
-    if (!hasError && !session.aborted) {
-      success = true;
-    } else {
-      errorMsg = session.timeline.find((it) => it.kind === 'error')?.text || 'Aborted or failed';
+    success = await runTurn(session, taskText);
+    if (!success) {
+      errorMsg = session.timeline.find((it) => it.kind === 'error')?.text || session.t('bg.unverified');
     }
   } catch (e: any) {
     errorMsg = e?.message || String(e);

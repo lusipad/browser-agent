@@ -17,11 +17,13 @@ import type {
 import { computeCost, governContext, inputBudgetFor } from '../shared/context';
 import { errText, textOfBlocks, truncate, uid } from '../shared/util';
 import { runInPage } from './inject';
+import { ensureSiteAllowed } from './permissions';
+import { captureScreenshot } from './screenshot';
 import type { Session } from './session';
-import { executeToolUse, shotBlocks, toolSpecs } from './tools/registry';
+import { executeToolUse, toolSpecs } from './tools/registry';
 import { isBindingEnabled } from '../shared/models';
-import { executeSystem1Decision, executeFastAction, type FastStepResult } from '../system1';
-import { activeTabIn, pickTargetTab } from './tabs';
+import { executeSystem1Decision, executeFastAction, type FastStepResult, type System1Element } from '../system1';
+import { activeTabIn, pickTargetTab, waitForLoad } from './tabs';
 
 const VALIDATOR_CAP = 2;
 
@@ -29,7 +31,7 @@ export async function runTurn(
   session: Session,
   userText: string,
   opts?: { continuation?: boolean; region?: RegionSnippet },
-): Promise<void> {
+): Promise<boolean> {
   const continuation = !!opts?.continuation;
   session.cfg = await loadConfig();
 
@@ -52,7 +54,7 @@ export async function runTurn(
     });
     session.running = false;
     session.emit({ type: 'run_state', running: false });
-    return;
+    return true;
   }
 
   if (trimmed === '/webSkillCreator' || trimmed.startsWith('/webSkillCreator ')) {
@@ -114,15 +116,15 @@ export async function runTurn(
   if (!hasSystem2 && !session.cfg.system1?.enabled) {
     if (!binding || !model || !isBindingEnabled(binding)) {
       session.error(session.t('bg.noModel'));
-      return;
+      return false;
     }
     if (!provider) {
       session.error(session.t('bg.providerMissing', [model.label]));
-      return;
+      return false;
     }
     if (!provider.apiKey.trim()) {
       session.error(session.t('bg.noApiKey', [provider.name]));
-      return;
+      return false;
     }
   }
 
@@ -167,6 +169,30 @@ export async function runTurn(
   let successCriteria = continuation ? firstUserText(session) || userText : userText;
   let validatorRounds = 0;
 
+  // 只有明确的否定结果才允许继续。无法校验时停止，防止再次提交。
+  async function confirmCompletion(): Promise<boolean> {
+    if (!hasSystem2 || !provider || !model || !binding) throw new Error(session.t('bg.unverified'));
+    const verdict = await runValidator(session, provider, model, binding, sysBase, userText, successCriteria);
+    if (verdict.done) {
+      session.info(session.t('bg.validatorPass'));
+      return true;
+    }
+    session.info(session.t('bg.validatorFail', [
+      verdict.reason || session.t('bg.validatorFailReason'),
+      verdict.next ? session.t('bg.validatorNext', [verdict.next]) : '',
+    ]));
+    if (++validatorRounds >= VALIDATOR_CAP) throw new Error(session.t('bg.validatorFailReason'));
+    session.messages.push({
+      role: 'user',
+      content: [{
+        type: 'text',
+        text: `The validator found the task incomplete. Reason: ${verdict.reason}\nSuggested next step: ${verdict.next}\n` +
+          `Success criterion: ${successCriteria}\nCheck the current state. Do not repeat a submission.`,
+      }],
+    });
+    return false;
+  }
+
   try {
     // ---------- Planner ----------
     if (hasSystem2 && provider && model && binding && adv.planning && firstTurn && !continuation && !session.aborted) {
@@ -176,54 +202,48 @@ export async function runTurn(
 
     // ---------- Navigator（含 System 1 极速拦截与内联 Validator） ----------
     let consecutiveFastSteps = 0;
+    const recentActions: string[] = [];
+    let replaying = !!session.activeSkill;
     const maxFastSteps = session.cfg.system1?.maxConsecutiveFastSteps ?? 8;
 
     for (let iter = 0; iter < adv.maxIterations; iter++) {
       if (session.aborted) break;
 
-      // ⚡ Level 0 确定性技能重放（0ms / 0 tokens 直通执行）
-      if (session.activeSkill) {
-        const l0Result = await tryLevel0Step(session);
-        if (l0Result && l0Result.executed) {
-          if (l0Result.isDone) {
-            session.upsert({ kind: 'info', id: uid('i'), text: '✓ ⚡ Level 0 确定性重放已达成全部步骤' });
-            break;
+      // 一旦交给模型，游标便无法再与网页同步，不能回来重放同一步。
+      if (replaying && session.activeSkill) {
+        replaying = await tryLevel0Step(session, async (intent) => {
+          if (!hasSystem2 || !provider || !model || !binding) return false;
+          return (await runValidator(session, provider, model, binding, sysBase, userText, intent)).done;
+        });
+        if (replaying) {
+          if (++session.activeSkillStepIndex >= session.activeSkill.steps.length) {
+            session.info(session.t('bg.validatorPass'));
+            return true;
           }
           continue;
+        }
+        if (session.activeSkillStepIndex) {
+          session.messages.push({
+            role: 'assistant',
+            content: [{ type: 'text', text: `Already verified the first ${session.activeSkillStepIndex} skill steps. Do not repeat them.` }],
+          });
         }
       }
 
       // ⚡ System 1 极速动作拦截（双核加速）
-      if (session.cfg.system1?.enabled && consecutiveFastSteps < maxFastSteps) {
-        const fastResult = await trySystem1FastStep(session, userText);
-        if (fastResult) {
-          if (fastResult.executed) {
-            consecutiveFastSteps++;
-            if (fastResult.isDone) {
-              if (hasSystem2 && provider && model && binding && adv.planning && validatorRounds < VALIDATOR_CAP && !session.aborted) {
-                const verdict = await runValidator(session, provider, model, binding, sysBase, userText, successCriteria);
-                if (verdict.done) {
-                  session.upsert({ kind: 'info', id: uid('i'), text: session.t('bg.validatorPass') });
-                  break;
-                } else {
-                  validatorRounds++;
-                  session.upsert({
-                    kind: 'info',
-                    id: uid('i'),
-                    text: session.t('bg.validatorFail', [
-                      verdict.reason || session.t('bg.validatorFailReason'),
-                      verdict.next ? session.t('bg.validatorNext', [verdict.next]) : '',
-                    ]),
-                  });
-                  consecutiveFastSteps = 0;
-                }
-              } else {
-                session.upsert({ kind: 'info', id: uid('i'), text: '✓ ⚡ System 1 判定任务已达成' });
-                break;
-              }
-            }
-            continue;
+      if (session.cfg.system1?.enabled && !opts?.region && consecutiveFastSteps < maxFastSteps) {
+        const fastResult = await trySystem1FastStep(session, continuation ? successCriteria : userText, recentActions);
+        if (session.aborted) break;
+        if (fastResult?.executed) {
+          consecutiveFastSteps++;
+          if (fastResult.isDone) {
+            if (await confirmCompletion()) return true;
+            consecutiveFastSteps = maxFastSteps; // 转给带有校验反馈的主模型
+          } else {
+            const { action, targetRef, targetName } = fastResult;
+            recentActions.push(action + (targetRef ? ` [${targetRef}] ${targetName ?? ''}` : ''));
           }
+          continue;
         }
       }
 
@@ -328,41 +348,15 @@ export async function runTurn(
 
       if (!toolUses.length) {
         // 模型认为完成 → Validator 自检
-        if (adv.planning && validatorRounds < VALIDATOR_CAP && !session.aborted) {
-          const verdict = await runValidator(session, provider, model, binding, sysBase, userText, successCriteria);
-          if (!verdict.done) {
-            validatorRounds++;
-            session.upsert({
-              kind: 'info',
-              id: uid('i'),
-              text: session.t('bg.validatorFail', [
-                verdict.reason || session.t('bg.validatorFailReason'),
-                verdict.next ? session.t('bg.validatorNext', [verdict.next]) : '',
-              ]),
-            });
-            session.messages.push({
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text:
-                    `A validator reviewed the current page state against the success criterion and judged the task NOT complete.\n` +
-                    `Reason: ${verdict.reason}\n${verdict.next ? `Suggested next step: ${verdict.next}\n` : ''}` +
-                    `Success criterion: ${successCriteria}\nKeep working with tools until it is met. Do not stop and claim completion prematurely.`,
-                },
-              ],
-            });
-            continue;
-          }
-          session.upsert({ kind: 'info', id: uid('i'), text: session.t('bg.validatorPass') });
-        }
+        if (session.aborted) break;
+        if ((session.activeSkill || (adv.planning && session.currentTabId != null)) && !(await confirmCompletion())) continue;
         if (result.stopReason === 'length') session.info(session.t('bg.maxTokens'));
         const hasTools = session.messages.some((m) => m.content.some((c) => c.type === 'tool_use'));
         if (hasTools && !session.activeSkill) {
           session.timeline = session.timeline.filter((it) => it.kind !== 'skill_prompt');
           session.upsert({ kind: 'skill_prompt', id: uid('sp'), action: 'save_skill' });
         }
-        break;
+        return true;
       }
 
       // 执行工具
@@ -420,6 +414,7 @@ export async function runTurn(
     await session.persist();
     session.emit({ type: 'run_state', running: false });
   }
+  return false;
 }
 
 function streamOnce(
@@ -575,29 +570,27 @@ async function runValidator(
   task: string,
   criteria: string,
 ): Promise<Verdict> {
+  const state = await currentStateBlocks(session);
   const maxRetries = Math.max(0, session.cfg.advanced.maxRetries ?? 2);
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (session.aborted) return { done: true, reason: '', next: '' };
+    session.controller?.signal.throwIfAborted();
     if (attempt > 0 && session.controller) {
-      try {
-        await abortableDelay(backoffMs(attempt - 1), session.controller.signal);
-      } catch {
-        return { done: true, reason: '', next: '' };
-      }
+      await abortableDelay(backoffMs(attempt - 1), session.controller.signal);
     }
     try {
-      const state = await currentStateBlocks(session);
       const sys =
         sysBase +
         '\n\n## Current role: VALIDATOR\n' +
-        'Judge whether the task is COMPLETE based ONLY on the current page state provided. Be strict but fair. ' +
-        'Reply with ONLY a JSON object, no prose: {"done": boolean, "reason": string, "next": string}. ' +
+        'Judge whether the task is COMPLETE based ONLY on the current page state provided. ' +
+        'Cite visible evidence in reason. If the result is uncertain, set done to null. ' +
+        'Reply with ONLY a JSON object, no prose: {"done": boolean | null, "reason": string, "next": string}. ' +
         '"next" = the single most useful next action if not done.';
       const user: Array<TextBlock | ImageBlock> = [
         { type: 'text', text: `Task: ${task}\nSuccess criterion: ${criteria}\n\nCurrent page state:` },
         ...state,
       ];
       const res = await streamOnce(session, provider, model, binding, sys, [{ role: 'user', content: user }], [], () => {});
+      session.controller?.signal.throwIfAborted();
       accrueUsage(session, res.usage, binding.pricing);
       emitUsage(session);
       const text = textOfBlocks(res.blocks).trim();
@@ -607,49 +600,56 @@ async function runValidator(
           continue;
         }
         session.info(session.t('bg.validateSkipped', [session.t('bg.emptyStageResponse', [binding.apiModelName])]));
-        return { done: true, reason: '', next: '' };
+        break;
       }
-      return parseVerdict(text);
+      const verdict = parseVerdict(text);
+      if (verdict) return verdict;
+      break;
     } catch (e) {
-      if (session.aborted || (e instanceof DOMException && e.name === 'AbortError')) return { done: true, reason: '', next: '' };
+      if (session.aborted || (e instanceof DOMException && e.name === 'AbortError')) throw e;
       const isRetryable = (e instanceof HttpError && isRetryableStatus(e.status)) || (e instanceof TypeError);
       if (isRetryable && attempt < maxRetries) {
         session.info(session.t('bg.errorRetry', [binding.apiModelName, truncate(errText(e), 50), attempt + 1, maxRetries]));
         continue;
       }
-      // 校验失败时不阻塞收尾，视为完成
       session.info(session.t('bg.validateSkipped', [truncate(errText(e), 120)]));
-      return { done: true, reason: '', next: '' };
+      break;
     }
   }
-  return { done: true, reason: '', next: '' };
+  throw new Error(session.t('bg.unverified'));
 }
 
 async function currentStateBlocks(session: Session): Promise<Array<TextBlock | ImageBlock>> {
   const tabId = session.currentTabId;
-  if (tabId == null) return [{ type: 'text', text: '(no active browser tab — judge from the conversation)' }];
-  try {
-    if (session.effectiveVision()) return await shotBlocks(session, tabId, 'validation');
-    const r = await runInPage(tabId, 'read_page', { filter: 'interactive', max_chars: 6000 });
-    return [{ type: 'text', text: String(r?.text ?? '(empty)') }];
-  } catch (e) {
-    return [{ type: 'text', text: `(could not read page: ${errText(e)})` }];
+  if (tabId == null) throw new Error(session.t('bg.unverified'));
+  const { url } = await chrome.tabs.get(tabId);
+  if (!url || !/^https?:/.test(url)) throw new Error(session.t('bg.unverified'));
+  await ensureSiteAllowed(session, url, session.t('bg.purposeExec', ['validation']));
+  const page = await runInPage(tabId, 'collect', { forDecision: true });
+  if (page?.meta?.url !== url) throw new Error(session.t('bg.unverified'));
+  const state: Array<TextBlock | ImageBlock> = [];
+  const fields = (page.elements as System1Element[]).filter(e => e.inView)
+    .map(({ role, name, value }) => [role, name, value].filter(Boolean).join(' '));
+  const text = [page.pageText, ...fields].filter(Boolean).join('\n').trim();
+  if (text) state.push({ type: 'text', text: truncate(text, 6000) });
+  if (session.effectiveVision() && !page.sensitive) {
+    const shot = await captureScreenshot(tabId, { maxWidth: session.cfg.advanced.screenshotMaxWidth, quality: 75 });
+    state.push({ type: 'image', mediaType: shot.mediaType, data: shot.data });
   }
+  if (!state.length || (await chrome.tabs.get(tabId)).url !== url) {
+    throw new Error(session.t('bg.unverified'));
+  }
+  return state;
 }
 
-function parseVerdict(text: string): Verdict {
-  const m = text.match(/\{[\s\S]*\}/);
-  if (m) {
-    try {
-      const j = JSON.parse(m[0]);
-      return { done: !!j.done, reason: String(j.reason ?? ''), next: String(j.next ?? '') };
-    } catch {
-      /* 落到启发式 */
-    }
+function parseVerdict(text: string): Verdict | null {
+  try {
+    const j = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/gi, ''));
+    if (typeof j?.done !== 'boolean' || typeof j.reason !== 'string' || !j.reason.trim()) return null;
+    return { done: j.done, reason: j.reason, next: String(j.next ?? '') };
+  } catch {
+    return null;
   }
-  const negative = /\b(not\s+(done|complete)|incomplete|未完成|没有完成|尚未)\b/i.test(text);
-  const positive = /\b(done|complete|success|完成|已完成|通过)\b/i.test(text);
-  return { done: positive && !negative, reason: truncate(text.trim(), 200), next: '' };
 }
 
 /** 按会话配置过滤工具清单：javascript_tool 默认关闭时不暴露给模型 */
@@ -724,148 +724,104 @@ function summarizeArgs(name: string, input: Record<string, any>): string {
   }
 }
 
-async function tryLevel0Step(
-  session: Session,
-): Promise<{ executed: boolean; isDone: boolean } | null> {
-  if (!session.activeSkill) return null;
-  const idx = session.activeSkillStepIndex ?? 0;
-  if (idx >= session.activeSkill.steps.length) return null;
-
-  const step = session.activeSkill.steps[idx];
-  const recipe = step.recipe;
-  if (!recipe || !recipe.action) return null;
-
-  let tabId = session.currentTabId;
-  if (tabId == null) {
+/** 仅在动作尚未派发时允许回退。派发后没有可靠证据时停止，避免重复提交。 */
+async function tryLevel0Step(session: Session, verifyClick: (intent: string) => Promise<boolean>): Promise<boolean> {
+  const idx = session.activeSkillStepIndex;
+  const step = session.activeSkill?.steps[idx];
+  const recipe = step?.recipe;
+  if (!recipe || recipe.action === 'upload') return false;
+  if (session.currentTabId == null) {
     const act = (await pickTargetTab(session.windowId)) || (await activeTabIn(session.windowId));
-    if (act?.id != null) {
-      tabId = act.id;
-      session.currentTabId = act.id;
-    }
+    if (act?.id == null) return false;
+    session.currentTabId = act.id;
   }
-  if (tabId == null) return null;
+  const tabId = session.currentTabId;
+  const tab = await chrome.tabs.get(tabId);
+  const unverified = new Error(session.t('bg.replayUnverified', [idx + 1, recipe.action]));
+  let desc: string;
 
-  let tab: chrome.tabs.Tab | undefined;
-  try {
-    tab = await chrome.tabs.get(tabId);
-  } catch {
-    return null;
-  }
-
-  // 1. Navigation
   if (recipe.action === 'navigate') {
-    const targetUrl = recipe.urlTemplate || step.url;
-    if (targetUrl) {
-      if (tab.url && tab.url.replace(/\/$/, '') === targetUrl.replace(/\/$/, '')) {
-        session.activeSkillStepIndex = idx + 1;
-        return { executed: true, isDone: session.activeSkillStepIndex >= session.activeSkill.steps.length };
-      }
-      try {
-        await chrome.tabs.update(tabId, { url: targetUrl });
-        await new Promise((r) => setTimeout(r, 800));
-        const toolItemId = uid('t');
-        session.upsert({
-          kind: 'tool',
-          id: toolItemId,
-          name: '⚡ Level 0 (确定性导航)',
-          summary: `Direct navigate to ${targetUrl} (0ms / 0 tokens)`,
-          status: 'ok',
-        });
-        session.activeSkillStepIndex = idx + 1;
-        return { executed: true, isDone: session.activeSkillStepIndex >= session.activeSkill.steps.length };
-      } catch {
-        return null;
-      }
-    }
-  }
+    const target = recipe.urlTemplate || step.url;
+    if (!target || !/^https?:\/\//i.test(target)) return false;
+    const url = new URL(target).href;
+    await ensureSiteAllowed(session, url, session.t('bg.purposeNavigate', [url.slice(0, 120)]));
+    session.controller?.signal.throwIfAborted();
+    if (tab.url !== url) await chrome.tabs.update(tabId, { url });
+    if (tab.url !== url || tab.status !== 'complete') await waitForLoad(tabId);
+    const current = await chrome.tabs.get(tabId);
+    if (current.status !== 'complete' || current.url !== url) throw unverified;
+    desc = `Navigated to ${url}`;
+  } else {
+    if (!recipe.selector || !tab.url || !/^https?:/.test(tab.url)) return false;
+    if (recipe.urlTemplate && new URL(recipe.urlTemplate).origin !== new URL(tab.url).origin) return false;
+    const value = recipe.valueTemplate ?? '';
+    if (recipe.action === 'input' && (!value || /\{\{|\[自主推导:/.test(value))) return false;
+    await ensureSiteAllowed(session, tab.url, session.t('bg.purposeExec', [recipe.action]));
+    session.controller?.signal.throwIfAborted();
 
-  // 2. Click or Input
-  if ((recipe.action === 'click' || recipe.action === 'input') && recipe.selector) {
-    let valueToType = recipe.valueTemplate ?? '';
-    if (recipe.action === 'input' && !valueToType) {
-      if (session.activeSkill.resolvedVars?.length) {
-        valueToType = session.activeSkill.resolvedVars[0][1] ?? '';
-      }
-    }
-
-    try {
-      const execResult = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: (selector: string, action: string, val: string) => {
-          let el: HTMLElement | null = null;
-          try {
-            el = document.querySelector(selector) as HTMLElement | null;
-          } catch {
-            return { ok: false, reason: 'invalid_selector' };
-          }
-          if (!el) return { ok: false, reason: 'not_found' };
-
-          const rect = el.getBoundingClientRect();
-          if (rect.width === 0 && rect.height === 0) {
-            return { ok: false, reason: 'invisible' };
-          }
-
-          // Visual highlight
-          try {
-            el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-            el.style.outline = '3px solid #22c55e';
-            el.style.outlineOffset = '2px';
-            setTimeout(() => {
-              el.style.outline = '';
-              el.style.outlineOffset = '';
-            }, 600);
-          } catch {}
-
-          if (action === 'click') {
-            el.focus?.();
-            el.click();
-            return { ok: true, action: 'click' };
-          } else if (action === 'input') {
-            const input = el as HTMLInputElement;
-            input.focus?.();
-            input.value = val;
-            input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-            input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-            return { ok: true, action: 'input' };
-          }
-          return { ok: false, reason: 'unknown_action' };
-        },
-        args: [recipe.selector, recipe.action, valueToType],
-      });
-
-      const res = execResult?.[0]?.result as any;
-      if (res && res.ok) {
-        const toolItemId = uid('t');
-        const desc = recipe.action === 'click' ? `Clicked [${recipe.selector}]` : `Typed "${valueToType}" into [${recipe.selector}]`;
-        if (recipe.action === 'click' && recipe.point) {
-          void runInPage(tabId, 'pointer_ripple', { x: recipe.point[0], y: recipe.point[1] }).catch(() => {});
+    const [dispatch] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: async (selector: string, action: string, val: string, url: string) => {
+        if (location.href !== url) return null;
+        let el: HTMLElement | null;
+        try {
+          el = document.querySelector(selector);
+        } catch {
+          return null;
         }
-        void runInPage(tabId, 'hud_update', { text: `Level 0: ${desc}`, status: 'running' }).catch(() => {});
-        session.upsert({
-          kind: 'tool',
-          id: toolItemId,
-          name: '⚡ Level 0 (确定性重放)',
-          summary: `${desc} (0ms / 0 tokens)`,
-          status: 'ok',
-        });
-        session.activeSkillStepIndex = idx + 1;
-        const isDone = session.activeSkillStepIndex >= session.activeSkill.steps.length;
-        return { executed: true, isDone };
-      } else {
-        // Level 0 selector not found or drifted! Gracefully fall through to Level 1
-        return null;
-      }
-    } catch {
-      return null;
+        if (!el || el.matches(':disabled, [aria-disabled="true"], input[type=password], input[type=file]')) return null;
+        el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+        const rect = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (!rect.width || !rect.height || !hit || !el.contains(hit)) return null;
+        el.style.outline = '3px solid #22c55e';
+        setTimeout(() => { el.style.outline = ''; }, 600);
+        if (action === 'input') {
+          if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.readOnly) return null;
+          el.focus();
+          el.value = val;
+          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+          await new Promise(resolve => setTimeout(resolve, 100));
+          return { confirmed: el.isConnected && el.value === val };
+        }
+        const link = el.closest('a[href]') as HTMLAnchorElement | null;
+        const href = link?.href;
+        const toggle = el instanceof HTMLInputElement && /^(checkbox|radio)$/.test(el.type) ? el : null;
+        const checked = toggle?.checked;
+        el.focus();
+        el.click();
+        return { confirmed: !!toggle && toggle.checked !== checked, href };
+      },
+      args: [recipe.selector, recipe.action, value, tab.url],
+    });
+
+    // 脚本明确返回 null 表示派发前发现定位失效。无回包时无法确认是否已执行。
+    const result = dispatch?.result;
+    if (result === null) return false;
+    if (!result) throw unverified;
+    if (!result.confirmed) {
+      if (recipe.action !== 'click') throw unverified;
+      await waitForLoad(tabId);
+      const current = await chrome.tabs.get(tabId);
+      const followedLink = result.href && current.url === result.href && current.url !== tab.url && current.status === 'complete';
+      if (!followedLink && !(await verifyClick(step.intent))) throw unverified;
+    }
+    desc = `${recipe.action} [${recipe.selector}]`;
+    if (recipe.action === 'click' && recipe.point) {
+      void runInPage(tabId, 'pointer_ripple', { x: recipe.point[0], y: recipe.point[1] }).catch(() => {});
     }
   }
-
-  return null;
+  session.controller?.signal.throwIfAborted();
+  void runInPage(tabId, 'hud_update', { text: `Level 0: ${desc}`, status: 'running' }).catch(() => {});
+  session.upsert({ kind: 'tool', id: uid('t'), name: '⚡ Level 0 (确定性重放)', summary: desc, status: 'ok' });
+  return true;
 }
 
 async function trySystem1FastStep(
   session: Session,
   userText: string,
+  recentActions: string[],
 ): Promise<FastStepResult | null> {
   const sys1Cfg = session.cfg.system1;
   if (!sys1Cfg || !sys1Cfg.enabled) return null;
@@ -889,75 +845,72 @@ async function trySystem1FastStep(
 
   if (!tab.url || !/^https?:/.test(tab.url)) return null;
 
+  await ensureSiteAllowed(session, tab.url, session.t('bg.purposeDecision', [sys1Cfg.model]));
+  session.controller?.signal.throwIfAborted();
   let collected: any;
   try {
-    collected = await runInPage(tabId, 'collect');
+    collected = await runInPage(tabId, 'collect', { forDecision: true });
   } catch {
     return null;
   }
-  const elements = (collected?.elements ?? []) as any[];
-  if (!elements.length) return null;
-
-  const s1Elements = elements.map((e) => ({
-    ref: String(e.ref),
-    role: String(e.role || 'element'),
-    name: String(e.name || e.label || ''),
-    value: e.value ? String(e.value) : undefined,
-    inView: !!e.inView,
-    x: e.x,
-    y: e.y,
-  }));
+  if (collected?.meta?.url !== tab.url || session.currentTabId !== tabId) return null;
+  const { elements: s1Elements, meta, pageText } = collected;
+  const url = new URL(tab.url);
 
   let goal = userText;
   let stepContext: string | undefined;
   if (session.activeSkill) {
     const skill = session.activeSkill;
     goal = `Active skill: ${skill.name}. Goal: ${skill.description}`;
-    stepContext = `Workflow steps:\n` + skill.steps.map((s, idx) => `${idx + 1}. ${s.intent}`).join('\n');
-  }
-
-  let screenshot: string | undefined;
-  if (sys1Cfg.visionEnabled && session.windowId != null) {
-    try {
-      screenshot = await chrome.tabs.captureVisibleTab(session.windowId, { format: 'jpeg', quality: 75 });
-    } catch {
-      // 截图捕获失败时优雅降级为纯文本 DOM
-    }
+    stepContext = 'Remaining steps:\n' + skill.steps.slice(session.activeSkillStepIndex)
+      .map((s, idx) => `${idx + 1}. ${s.intent}`).join('\n');
   }
 
   try {
+    const shotOptions = { maxWidth: session.cfg.advanced.screenshotMaxWidth, quality: 75 };
+    const shot = sys1Cfg.visionEnabled && sys1Cfg.provider !== 'decido-web' && !collected.sensitive
+      ? await captureScreenshot(tabId, shotOptions).catch(() => undefined) : undefined;
+    if (!s1Elements.length && !pageText && !shot) return null;
+    if (shot && await runInPage(tabId, 'decision_guard', { meta }) !== true) return null;
+    if (session.aborted || session.currentTabId !== tabId || (await chrome.tabs.get(tabId)).url !== tab.url) return null;
     const decision = await executeSystem1Decision(
       sys1Cfg,
       {
         goal,
         elements: s1Elements,
-        pageUrl: tab.url,
-        pageTitle: tab.title,
+        pageUrl: url.origin + url.pathname,
+        pageTitle: meta.title,
+        pageText,
+        scrollY: meta.scrollY,
+        scrollMax: meta.scrollMax,
+        recentActions,
         stepContext,
-        screenshot,
+        screenshot: shot && `data:${shot.mediaType};base64,${shot.data}`,
+        screenshotWidth: shot?.w,
+        screenshotHeight: shot?.h,
       },
       session.controller?.signal,
     );
 
-    if (decision.confidence < (sys1Cfg.minConfidence ?? 0.6)) {
-      return null;
-    }
+    if (decision.confidence <= 0 || decision.confidence < sys1Cfg.minConfidence) return null;
+    const target = s1Elements.find((e: System1Element) => e.ref === decision.targetRef);
+    if (decision.coordinate && (!shot || (await captureScreenshot(tabId, shotOptions)).data !== shot.data)) return null;
+    if (decision.action !== 'BLOCKED' && await runInPage(tabId, 'decision_guard', { meta, target }) !== true) return null;
+    if (session.aborted || session.currentTabId !== tabId) return null;
 
     // 若动作为打字且缺少文本，尝试从引号内容或预设技能变量中推导
     if (decision.action === 'TYPE_TEXT' && !decision.text) {
-      const quoted = userText.match(/["“'‘]([^"”'’]+)["”'’]/);
-      if (quoted) {
-        decision.text = quoted[1];
+      const quoted = [...userText.matchAll(/["“'‘「]([^"”'’」]+)["”'’」]/g)];
+      if (quoted.length === 1) {
+        decision.text = quoted[0][1];
       } else if (session.activeSkill?.resolvedVars?.length) {
-        const targetEl = s1Elements.find((e) => e.ref === decision.targetRef);
-        const targetName = (targetEl?.name || '').toLowerCase();
-        const matched = session.activeSkill.resolvedVars.find(([k]) => targetName.includes(k.toLowerCase()));
-        decision.text = matched ? matched[1] : session.activeSkill.resolvedVars[0][1];
+        const targetName = (target?.name || '').toLowerCase();
+        const matches = session.activeSkill.resolvedVars.filter(([k]) => targetName.includes(k.toLowerCase()));
+        if (matches.length === 1) decision.text = matches[0][1];
       }
     }
 
-    const providerLabel =
-      sys1Cfg.provider === 'laya-local' ? 'Laya (本地)' : sys1Cfg.provider === 'typesafe' ? 'Jev' : 'Custom';
+    const providerLabel = decision.model || sys1Cfg.model || sys1Cfg.provider;
     const toolItemId = uid('t');
     const summary = `${decision.action}${decision.targetRef ? ` [${decision.targetRef}]` : ''} (置信度: ${(decision.confidence * 100).toFixed(0)}%, 耗时: ${decision.latencyMs ?? 0}ms)`;
 

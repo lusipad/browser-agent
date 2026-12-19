@@ -10,6 +10,36 @@ test('mergeConfig: 空输入回落默认', () => {
   assert.equal(c.defaultBindingId, DEFAULT_CONFIG.defaultBindingId);
 });
 
+test('mergeConfig: 决策引擎按服务商选择默认端点和版本，默认不发送截图', () => {
+  for (const [provider, baseUrl, model] of [
+    ['typesafe', 'https://api.typesafe.ai/v1', 'jev-1.16.0'],
+    ['google-decision', 'https://generativelanguage.googleapis.com/v1beta', 'gemini-decision-2'],
+    ['decido-web', 'http://127.0.0.1:8146/v1', 'decido-ai/decido-web-3-fast'],
+    ['laya-local', 'http://localhost:8000/v1', 'laya-modernbert-large'],
+  ]) {
+    const cfg = mergeConfig({ system1: { provider } }).system1!;
+    assert.equal(cfg.enabled, false);
+    assert.equal(cfg.visionEnabled, false);
+    assert.equal(cfg.baseUrl, baseUrl);
+    assert.equal(cfg.model, model);
+  }
+});
+
+test('mergeConfig: 保留用户已保存的模型版本、别名和网关，Decido 始终禁用截图', () => {
+  for (const [provider, model] of [
+    ['typesafe', 'jev-1.14.0'],
+    ['typesafe', 'jev-latest'],
+    ['google-decision', 'gemini-decision-1'],
+    ['decido-web', 'my-decido'],
+  ]) {
+    const baseUrl = 'https://proxy.example.com/v1';
+    const cfg = mergeConfig({ system1: { provider, baseUrl, model, visionEnabled: true } }).system1!;
+    assert.equal(cfg.model, model);
+    assert.equal(cfg.baseUrl, baseUrl);
+    assert.equal(cfg.visionEnabled, provider !== 'decido-web');
+  }
+});
+
 test('mergeConfig: 部分 advanced 字段与默认合并', () => {
   const c = mergeConfig({ advanced: { maxIterations: 99 } });
   assert.equal(c.advanced.maxIterations, 99);

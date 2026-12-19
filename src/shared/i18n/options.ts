@@ -263,19 +263,28 @@ export const optionsDict = {
     en: '⚠️ Power is also attack surface: once on, the model can run arbitrary JavaScript on the page (still confirmed each time). Off by default for safety; keep it off unless you need it',
   },
 
-  // System 1 极速决策引擎 (Jev / Laya)
+  // System 1 极速决策引擎
   'opt.decision.title': { zh: '⚡ 决策引擎', en: '⚡ Decision Engine' },
   'opt.decision.archTitle': { zh: '🧠 认知科学双核架构原理 (System 1 + System 2)', en: '🧠 Dual-System Cognitive Architecture (System 1 + System 2)' },
-  'opt.decision.archS1': { zh: '⚡ System 1 快决策 (Jev / Laya)：负责机械式点击、选框、翻页，毫秒级直觉反射，零 Token 消耗。', en: '⚡ System 1 Fast Decision (Jev / Laya): Handles mechanical clicks, checkboxes, pagination with millisecond reflexes and zero token cost.' },
+  'opt.decision.archS1': { zh: '根据页面和目标选择点击、输入或滚动等操作。云端服务可能按输入量计费。', en: 'Chooses an action such as clicking, typing or scrolling based on the page and goal. Cloud providers may bill for input.' },
   'opt.decision.archS2': { zh: '🧠 System 2 慢思考 (主大模型)：负责复杂意图理解、长程规划、网页深度研读并输出最终汇报。', en: '🧠 System 2 Slow Reasoning (Primary LLM): Handles complex intent, long-range planning, deep reading and final reports.' },
   'opt.decision.testBtn': { zh: '⚡ 测试决策引擎连通性与时延', en: '⚡ Test Decision Engine & Latency' },
+  'opt.decision.testTitle': { zh: '⚡ 动作与时延测试', en: '⚡ Action and latency test' },
+  'opt.decision.testHint': {
+    zh: '发送一组模拟按钮，检查模型能否按当前阈值选中 Confirm [1]。启用视觉时附带模拟截图。测试会调用所选服务，不会操作当前页面。',
+    en: 'Sends two sample buttons to the selected service and checks for a click on Confirm [1] at the current threshold. Vision adds a synthetic screenshot. No actions run on the current page.',
+  },
   'opt.decision.testing': { zh: '正在测试决策端点…', en: 'Testing decision endpoint…' },
   'opt.decision.testSuccess': { zh: '✓ 连接成功！模型：{0}，决策动作：{1}，时延：{2}ms', en: '✓ Connection succeeded! Model: {0}, Action: {1}, Latency: {2}ms' },
-  'opt.decision.testFail': { zh: '✗ 连接失败：{0}', en: '✗ Connection failed: {0}' },
-  'opt.system1.title': { zh: '⚡ System 1 极速决策引擎 (Jev / Laya)', en: '⚡ System 1 Fast Decision Engine (Jev / Laya)' },
+  'opt.decision.testFail': { zh: '✗ 测试未通过，{0}', en: '✗ Test failed. {0}' },
+  'opt.decision.unexpected': {
+    zh: '✗ {0} 返回 {1}，置信度 {2}。预期 CLICK [1]，最低置信度 {3}。',
+    en: '✗ {0} returned {1} with confidence {2}. Expected CLICK [1] with at least {3} confidence.',
+  },
+  'opt.system1.title': { zh: '⚡ System 1 极速决策引擎', en: '⚡ System 1 Fast Decision Engine' },
   'opt.system1.lead': {
-    zh: '支持 TypeSafe Jev 与 Convai Laya（ModernBERT-large 421M）等 System 1 快决策模型。在点击、选择、翻页等机械操作中跳过传统 LLM 的慢速逐 Token 生成，实现 30ms~200ms 的极速决策与近乎零 Token 消耗；遇到复杂推理或意图不明确时自动交还主模型。',
-    en: 'Supports System 1 decision models like TypeSafe Jev and Convai Laya (ModernBERT-large 421M). Bypasses slow token-by-token generation during mechanical clicks and scrolls, achieving 30ms–200ms reflex decisions and near-zero token costs while delegating complex reasoning back to the primary LLM.',
+    zh: '可选 Jev 1.16、Gemini Decision 2、Decido-Web 3 Fast 和 Laya。决策置信度不足或需要复杂推理时，交由已配置的主模型处理。',
+    en: 'Choose Jev 1.16, Gemini Decision 2, Decido-Web 3 Fast or Laya. Low-confidence decisions and complex tasks pass to your configured primary model.',
   },
   'opt.system1.enable': { zh: '启用 System 1 极速决策接管', en: 'Enable System 1 Fast Decision Takeover' },
   'opt.system1.enableHint': {
@@ -283,19 +292,25 @@ export const optionsDict = {
     en: 'When enabled, acts as a fast reflex layer in page loops to execute high-confidence clicks, scrolls, and simple inputs',
   },
   'opt.system1.provider': { zh: '决策引擎提供商', en: 'Decision Engine Provider' },
-  'opt.system1.provider.typesafe': { zh: 'TypeSafe AI (Jev - 云端专用决策模型)', en: 'TypeSafe AI (Jev - Cloud decision model)' },
-  'opt.system1.provider.google': { zh: 'Google Gemini (gemini-decision-1 极速决策 API)', en: 'Google Gemini (gemini-decision-1 Decisions API)' },
+  'opt.system1.provider.typesafe': { zh: 'TypeSafe AI（Jev 1.16）', en: 'TypeSafe AI (Jev 1.16)' },
+  'opt.system1.provider.google': { zh: 'Google（Gemini Decision 2）', en: 'Google (Gemini Decision 2)' },
+  'opt.system1.provider.decido': { zh: 'Decido-Web 3 Fast（自托管）', en: 'Decido-Web 3 Fast (self-hosted)' },
+  'opt.system1.decidoHint': {
+    zh: '请先启动 Decido-Web 3 Fast 推理服务。此模式只发送页面文字和元素信息，不发送截图。',
+    en: 'Start a Decido-Web 3 Fast server first. This mode sends page text and elements without screenshots.',
+  },
   'opt.system1.provider.laya': { zh: 'Laya (Convai ModernBERT - 本地极速与隐私)', en: 'Laya (Convai ModernBERT - Local ultra-fast & private)' },
   'opt.system1.provider.custom': { zh: '自定义 (Custom REST / System 1 端点)', en: 'Custom (REST / System 1 endpoint)' },
   'opt.system1.baseUrl': { zh: 'API Base URL', en: 'API Base URL' },
-  'opt.system1.apiKey': { zh: 'API Key (TypeSafe 需填 ts-***，本地服务可留空)', en: 'API Key (Required for TypeSafe ts-***, optional for local)' },
-  'opt.system1.model': { zh: '模型名称 (TypeSafe 为 jev-latest)', en: 'Model Name (e.g. jev-latest)' },
+  'opt.system1.apiKey': { zh: 'API Key（本地服务可留空）', en: 'API key (optional for local services)' },
+  'opt.system1.keyHint': { zh: '更换提供商或修改服务地址时会清空密钥。', en: 'Changing the provider or base URL clears this key.' },
+  'opt.system1.model': { zh: '模型名称', en: 'Model name' },
   'opt.system1.minConfidence': { zh: '最低置信度阈值 (低于此值回退主模型)', en: 'Min Confidence Threshold (falls back to LLM below this)' },
   'opt.system1.maxFastSteps': { zh: '单次连续快决策上限', en: 'Max Consecutive Fast Steps' },
   'opt.system1.vision': { zh: '视觉多模态感知 (Vision / Image Support)', en: 'Multimodal Vision Perception (Image Support)' },
   'opt.system1.visionHint': {
-    zh: '适配 Jev 1.14+ 实验性多模态能力。快决策时自动抓取当前屏幕视口并以 assets 附带至请求中（启用 TypeSafe-Danger-Zone-Images 头），让决策引擎结合真实渲染画面识别图标按钮、画布以及纯文本 DOM 难以定位的区域。',
-    en: 'Adapts to Jev 1.14+ experimental multimodal vision. Automatically attaches the current viewport screenshot in the assets payload (with TypeSafe-Danger-Zone-Images header) to help the decision model recognize visual icons, canvases, and complex spatial layouts.',
+    zh: '允许向决策服务发送目标标签页的可见区域截图。截图可能包含隐私信息。Jev 的视觉功能仍处于实验阶段。',
+    en: 'Allows screenshots of the target tab’s viewport to be sent to the decision service. Screenshots may contain private information. Jev vision is experimental.',
   },
 
   // 诊断

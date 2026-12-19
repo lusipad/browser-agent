@@ -39,44 +39,29 @@ export async function executeFastAction(
     };
   }
 
-  if (action === 'WAIT') {
-    const tuId = uid('t');
-    await executeToolUse(session, {
-      type: 'tool_use',
-      id: tuId,
-      name: 'computer',
-      input: { action: 'wait', duration_ms: 1000 },
-    });
-    return {
-      executed: true,
-      action: 'WAIT',
-      summary: 'Waited 1000ms',
-      needsSystem2: false,
-    };
-  }
-
-  if (action === 'SCROLL_DOWN' || action === 'SCROLL_UP') {
+  if (action === 'WAIT' || action === 'SCROLL_DOWN' || action === 'SCROLL_UP') {
     const tuId = uid('t');
     const dir = action === 'SCROLL_DOWN' ? 'down' : 'up';
-    await executeToolUse(session, {
+    const out = await executeToolUse(session, {
       type: 'tool_use',
       id: tuId,
       name: 'computer',
-      input: { action: 'scroll', scroll_direction: dir, scroll_amount: 600 },
+      input: action === 'WAIT' ? { action: 'wait', duration_ms: 1000 }
+        : { action: 'scroll', scroll_direction: dir, scroll_amount: 600 },
     });
     return {
-      executed: true,
+      executed: !out.isError,
       action,
-      summary: `Scrolled ${dir} 600px`,
-      needsSystem2: false,
+      summary: out.isError ? `${action} failed` : action === 'WAIT' ? 'Waited 1000ms' : `Scrolled ${dir} 600px`,
+      needsSystem2: !!out.isError,
     };
   }
 
-  if (action === 'CLICK' || action === 'SELECT') {
-    const el = targetRef ? elements.find((e) => e.ref === targetRef) : undefined;
-    const coordinate = decision.coordinate ?? (el && typeof el.x === 'number' && typeof el.y === 'number' ? [el.x, el.y] : undefined);
+  const el = elements.find((e) => e.ref === targetRef);
+  if (action === 'CLICK' || (action === 'SELECT' && el?.role === 'option')) {
+    const coordinate = decision.coordinate;
 
-    if (!targetRef && !coordinate) {
+    if (!el && !coordinate) {
       return {
         executed: false,
         action,
@@ -86,14 +71,7 @@ export async function executeFastAction(
     }
 
     const tuId = uid('t');
-    const input: Record<string, any> = { action: 'left_click' };
-    if (targetRef && el) {
-      input.ref = targetRef;
-    } else if (coordinate) {
-      input.coordinate = coordinate;
-    } else {
-      input.ref = targetRef;
-    }
+    const input = { action: 'left_click', ...(el ? { ref: targetRef } : { coordinate }) };
 
     const out = await executeToolUse(session, {
       type: 'tool_use',
@@ -127,12 +105,12 @@ export async function executeFastAction(
     };
   }
 
-  if (action === 'TYPE_TEXT') {
-    if (!targetRef) {
+  if (action === 'TYPE_TEXT' || action === 'SELECT') {
+    if (!targetRef || !el || (action === 'SELECT' && !el.options?.some(o => o.value === text))) {
       return {
         executed: false,
         action,
-        summary: 'Target ref missing for typing',
+        summary: 'Missing or invalid form target',
         needsSystem2: true,
       };
     }
@@ -147,7 +125,6 @@ export async function executeFastAction(
       };
     }
 
-    const el = elements.find((e) => e.ref === targetRef);
     const tuId = uid('t');
     const out = await executeToolUse(session, {
       type: 'tool_use',
@@ -161,7 +138,7 @@ export async function executeFastAction(
         executed: false,
         action,
         targetRef,
-        summary: `Type failed on [${targetRef}], delegating to System 2`,
+        summary: `${action} failed on [${targetRef}], delegating to System 2`,
         needsSystem2: true,
       };
     }
@@ -171,7 +148,7 @@ export async function executeFastAction(
       action,
       targetRef,
       targetName: el?.name || el?.role,
-      summary: `Typed "${text}" into [${targetRef}] <${el?.role || 'input'}>`,
+      summary: `${action} [${targetRef}] <${el.role}>`,
       needsSystem2: false,
     };
   }

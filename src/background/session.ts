@@ -58,7 +58,7 @@ export class Session implements ApprovalHost {
   private pendingApprovals = new Map<string, (d: ApprovalDecision) => void>();
   private pendingInterventions = new Map<string, () => void>();
 
-  constructor(windowId: number, cfg: AppConfig) {
+  constructor(windowId: number, cfg: AppConfig, private readonly unattended = false) {
     this.windowId = windowId;
     this.cfg = cfg;
     this.bindingId = cfg.defaultBindingId;
@@ -98,6 +98,11 @@ export class Session implements ApprovalHost {
   }
 
   requestApproval(req: { title: string; description: string; siteOption?: boolean }): Promise<ApprovalDecision> {
+    if (this.unattended) {
+      this.error(req.title);
+      this.abort();
+      return Promise.resolve('deny');
+    }
     const id = uid('appr');
     const item: TimelineItem = {
       kind: 'approval',
@@ -128,6 +133,12 @@ export class Session implements ApprovalHost {
     hint: string;
     reason?: 'captcha' | 'slider' | 'sms_code' | 'login' | 'other';
   }): Promise<void> {
+    if (this.unattended) {
+      const reason = req.title || this.t('human.title');
+      this.error(reason);
+      this.abort();
+      return Promise.reject(new Error(reason));
+    }
     const id = uid('human');
     const title = req.title || this.t('human.title');
     const item: TimelineItem = {
@@ -296,6 +307,7 @@ export class Session implements ApprovalHost {
   }
 
   async persist(): Promise<void> {
+    if (this.unattended) return;
     const data = {
       conversationId: this.conversationId,
       messages: this.messages,

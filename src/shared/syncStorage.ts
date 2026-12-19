@@ -1,5 +1,5 @@
 // 分层安全存储适配器：自动处理 chrome.storage.sync 云同步、本地离线镜像、配额超限保护与敏感密钥隔离
-import type { AppConfig, ProviderConfig } from './types';
+import type { AppConfig, ProviderConfig, System1Config } from './types';
 
 /** 检测当前运行环境是否支持 chrome.storage.sync */
 export function isSyncAvailable(): boolean {
@@ -21,6 +21,10 @@ export async function getSyncBytesUsed(): Promise<number> {
 }
 
 const LOCAL_SECRETS_KEY = 'local_api_keys';
+
+function system1Scope(cfg: System1Config): string {
+  return `${cfg.provider}:${cfg.baseUrl.trim().replace(/\/+$/, '')}`;
+}
 
 /**
  * 敏感凭证本地隔离（安全核心）：
@@ -47,6 +51,7 @@ export function extractLocalSecrets(cfg: AppConfig): {
   if (system1) {
     if (system1.apiKey) {
       secrets['__system1__'] = system1.apiKey;
+      secrets['__system1_scope__'] = system1Scope(system1);
     }
     system1 = {
       ...system1,
@@ -86,7 +91,7 @@ export function mergeLocalSecrets(
 
   let system1 = config.system1;
   if (system1) {
-    const localSys1Key = secrets['__system1__'];
+    const localSys1Key = secrets['__system1_scope__'] === system1Scope(system1) ? secrets['__system1__'] : '';
     system1 = {
       ...system1,
       apiKey: system1.apiKey || localSys1Key || '',
@@ -109,7 +114,13 @@ export function mergeLocalSecrets(
 export async function loadLocalSecrets(): Promise<Record<string, string>> {
   try {
     const res = await chrome.storage.local.get(LOCAL_SECRETS_KEY);
-    return (res[LOCAL_SECRETS_KEY] as Record<string, string>) || {};
+    const secrets = (res[LOCAL_SECRETS_KEY] as Record<string, string>) || {};
+    if (secrets['__system1__'] && !secrets['__system1_scope__']) {
+      // 旧版本只有一把决策密钥。只信任本机镜像中的服务商和端点。
+      const local = (await chrome.storage.local.get('config')).config as AppConfig | undefined;
+      if (local?.system1?.baseUrl) return { ...secrets, __system1_scope__: system1Scope(local.system1) };
+    }
+    return secrets;
   } catch {
     return {};
   }

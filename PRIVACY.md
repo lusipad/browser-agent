@@ -1,6 +1,6 @@
 # Privacy Policy / 隐私政策
 
-_Last updated / 最后更新：2026-07-19_
+_Last updated / 最后更新 2026-12-20_
 
 ---
 
@@ -14,14 +14,14 @@ Browser Agent ("the extension") is an AI browser agent that runs in the Chrome s
 
 | Data | Purpose | Storage |
 |---|---|---|
-| API key / provider config | Call your configured model endpoint | Local only (`chrome.storage.local`) |
+| API keys | Call configured model endpoints | Local by default. Keys sync only if you enable key sync. |
 | Conversations & session history | Display and resume conversations | Local only (`chrome.storage.local` / `session`) |
 | Page content & screenshots (authorized pages) | Sent as context to your model for decision-making | Sent to your configured endpoint; not stored elsewhere |
 | Site authorization records | Enforce per-site permission policy | Local only (`chrome.storage.local`) |
 
 ### Where Data Goes
 
-- **Only to the model endpoint you configure** (OpenAI / DeepSeek / OpenRouter / Ollama / any OpenAI-compatible). Requests go directly from your browser — **no intermediary server**.
+- Model requests go directly from the extension to the endpoints you configure. Enabling System 1 can send page text, element labels, ordinary field values and recent actions to a separate decision service. Its vision option can also send a viewport screenshot. Decido-Web uses text and DOM data only. The primary model may still receive page data for fallback and verification.
 - Sent content includes: your instructions, authorized page text/structure, screenshots (vision models), and tool call results.
 - **The model provider's own privacy policy applies** to data sent to them. Review your provider's terms.
 - The extension has **no developer backend** — nothing is sent to the extension author or any third-party analytics/advertising service.
@@ -43,7 +43,7 @@ Browser Agent ("the extension") is an AI browser agent that runs in the Chrome s
 
 ### Data Retention
 
-All data is stored exclusively in your browser's local storage, under your full control. Deleting sessions or uninstalling the extension erases the corresponding data. The developer cannot access or recover any of your data.
+Session data stays in browser storage. Chrome Sync can copy settings and skills across devices. Deleting local data does not delete records held by a model provider.
 
 ### Contact
 
@@ -61,14 +61,14 @@ Browser Agent（下称"本扩展"）是一个在浏览器侧边栏运行的 AI �
 
 | 数据 | 用途 | 存放位置 |
 |---|---|---|
-| API Key / 服务商配置 | 调用你配置的大模型接口 | 仅本机 `chrome.storage.local` |
+| API Key | 调用配置的模型接口 | 默认保存在本机，主动开启密钥同步后才随配置同步 |
 | 对话内容、会话历史 | 展示与续接对话 | 仅本机 `chrome.storage.local` / `session` |
 | 页面内容与截图（已授权页面） | 作为上下文发给你的模型供决策 | 随请求发往你配置的端点，不另存 |
 | 站点授权记录 | 执行逐站授权策略 | 仅本机 `chrome.storage.local` |
 
 ### 数据发往哪里
 
-- **只发往你在设置里配置的大模型接口**（OpenAI / DeepSeek / OpenRouter / Ollama / 任意 OpenAI 兼容端点）。请求直接从浏览器发出，**不经任何中间服务器**。
+- 浏览器直接向你配置的模型端点发起请求。开启 System 1 后，页面文本、元素名称、普通字段值和近期动作也可能发送给独立的决策服务。开启决策视觉时还可能发送视口截图。Decido-Web 仅接收文字和 DOM 信息。回退和校验仍可能将页面数据发送给主模型。
 - 发送内容：你的指令、已授权页面的文本/结构、截图（视觉模型）、工具调用结果。
 - **对发送到大模型服务的数据，适用该服务商自己的隐私政策。**
 - 本扩展**没有开发者后端**，不会把任何数据发送给开发者或任何第三方。
@@ -90,7 +90,7 @@ Browser Agent（下称"本扩展"）是一个在浏览器侧边栏运行的 AI �
 
 ### 数据留存
 
-所有数据仅保存在你本机的浏览器存储中，由你完全掌控。删除会话或卸载扩展即清除数据。开发者无法访问、无法恢复你的任何数据。
+会话数据保存在浏览器中。Chrome 同步可在设备间复制配置和技能。删除本地数据不会删除模型服务商已保留的记录。
 
 ### 联系方式
 

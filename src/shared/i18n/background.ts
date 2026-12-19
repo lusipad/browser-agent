@@ -15,6 +15,9 @@ export const backgroundDict = {
   'bg.timeout': { zh: '请求超时（{0}s）。可在设置中调整超时时间。', en: 'Request timed out ({0}s). Adjust the timeout in Settings.' },
   'bg.planSkipped': { zh: '（规划步骤跳过：{0}）', en: '(Planning step skipped: {0})' },
   'bg.validateSkipped': { zh: '（自检步骤跳过：{0}）', en: '(Self-check step skipped: {0})' },
+  'bg.unverified': { zh: '无法确认任务结果，已停止。请检查页面，避免重复操作。', en: 'Outcome unconfirmed. Stopped to avoid repeating an action. Check the page before continuing.' },
+  'bg.replayUnverified': { zh: '第 {0} 步的 {1} 结果未确认，已停止以免重复操作。', en: 'Step {0} ({1}) was not confirmed. Stopped to avoid repeating the action.' },
+  'bg.purposeDecision': { zh: '将页面内容发送至决策模型 {0}', en: 'send page content to the decision model {0}' },
   'bg.emptyStageResponse': {
     zh: '模型「{0}」没有返回可解析内容。请在设置页点击“测试连接”，确认该模型存在且支持 Chat Completions。',
     en: 'Model "{0}" returned no parseable content. Click "Test connection" in Settings and confirm the model exists and supports Chat Completions.',

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { detectLang, makeT, resolveLang, type Lang } from '../shared/i18n';
 import { I18nProvider } from '../shared/i18nReact';
-import { DEFAULT_SYSTEM1_CONFIG, loadConfig, onConfigChange, saveConfig } from '../shared/settings';
-import type { BgToPanel, ConvMeta, BindingPick, RegionSnippet, TimelineItem } from '../shared/types';
+import { DEFAULT_SYSTEM1_CONFIG, SYSTEM1_PRESETS, loadConfig, onConfigChange, saveConfig } from '../shared/settings';
+import type { AppConfig, BgToPanel, ConvMeta, BindingPick, RegionSnippet, TimelineItem } from '../shared/types';
 import { BgPort } from './port';
 import { Timeline } from './components/Timeline';
 import { Composer } from './components/Composer';
@@ -22,7 +22,7 @@ export function App() {
   const [bindingId, setBindingId] = useState('');
   const [visionOverride, setVisionOverride] = useState<boolean | null>(null);
   const [system1Enabled, setSystem1Enabled] = useState(false);
-  const [system1Model, setSystem1Model] = useState('jev-latest');
+  const [system1Model, setSystem1Model] = useState(DEFAULT_SYSTEM1_CONFIG.model);
   const [usage, setUsage] = useState<{
     input: number;
     output: number;
@@ -47,16 +47,14 @@ export function App() {
 
   // 界面语言与 System 1 决策引擎配置：加载配置 + 监听变更
   useEffect(() => {
-    void loadConfig().then((c) => {
+    function update(c: AppConfig) {
       setLang(resolveLang(c.uiLang));
-      setSystem1Enabled(!!c.system1?.enabled);
-      setSystem1Model(c.system1?.model || (c.system1?.provider === 'google-decision' ? 'gemini-decision-1' : c.system1?.provider === 'laya-local' ? 'laya-modernbert-large' : 'jev-latest'));
-    });
-    onConfigChange((c) => {
-      setLang(resolveLang(c.uiLang));
-      setSystem1Enabled(!!c.system1?.enabled);
-      setSystem1Model(c.system1?.model || (c.system1?.provider === 'google-decision' ? 'gemini-decision-1' : c.system1?.provider === 'laya-local' ? 'laya-modernbert-large' : 'jev-latest'));
-    });
+      const s = c.system1 ?? DEFAULT_SYSTEM1_CONFIG;
+      setSystem1Enabled(s.enabled);
+      setSystem1Model(s.model || SYSTEM1_PRESETS[s.provider].model || s.provider);
+    }
+    void loadConfig().then(update);
+    onConfigChange(update);
   }, []);
 
   async function onToggleSystem1() {

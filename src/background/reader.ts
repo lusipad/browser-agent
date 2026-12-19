@@ -614,12 +614,19 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
       return out;
     }
 
+    function sensitiveField(el: Element): boolean {
+      if (!el.matches('input,textarea,select,[contenteditable],[role="textbox"]')) return false;
+      const hints = ['type', 'autocomplete', 'name', 'id', 'placeholder', 'aria-label']
+        .map(k => el.getAttribute(k)).join(' ');
+      return /password|one-time-code|otp|passcode|verification[-_ ]?code|cc-(number|csc)|cvv|验证码|密码|口令/i.test(hints + ' ' + accName(el));
+    }
     function stateBits(d: Desc): string[] {
       const el = d.el;
       const bits: string[] = [];
-      if (el instanceof HTMLInputElement) {
+      if (sensitiveField(el)) {
+        bits.push('sensitive');
+      } else if (el instanceof HTMLInputElement) {
         if (el.type === 'checkbox' || el.type === 'radio') bits.push(el.checked ? 'checked' : 'unchecked');
-        else if (el.type === 'password') bits.push('password');
         else if (el.value) bits.push('value=' + JSON.stringify(String(el.value).slice(0, 50)));
       } else if (el instanceof HTMLTextAreaElement && el.value) {
         bits.push('value=' + JSON.stringify(String(el.value).slice(0, 50)));
@@ -649,7 +656,7 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
     /** 序列化的元素描述（供 SW 侧 set-of-marks 使用） */
     function serialize(d: Desc): any {
       const c = centerOf(d.tr);
-      const val = (d.el as any).value;
+      const val = sensitiveField(d.el) ? undefined : (d.el as any).value;
       return {
         ref: d.ref,
         role: d.role,
@@ -762,9 +769,65 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
       return { text, elements: descs.map(serialize), meta: m };
     }
 
+    function selectOptions(el: Element) {
+      if (el.tagName !== 'SELECT') return undefined;
+      return Array.from((el as HTMLSelectElement).options)
+        .filter(o => o.value && !o.matches(':disabled,[hidden]'))
+        .slice(0, 254).map(o => ({ value: o.value, label: cleanText(o.label, 80) }));
+    }
     function collect(): any {
       const descs = gather(700);
-      return { elements: descs.map(serialize), meta: pageMeta() };
+      const meta = pageMeta();
+      if (!payload?.forDecision) return { elements: descs.map(serialize), meta };
+      const safe = descs.filter(d => !sensitiveField(d.el));
+      const sensitive = safe.length !== descs.length || descs.length >= 700;
+      return {
+        meta: { ...meta, timeOrigin: performance.timeOrigin, scrollX: topWin.scrollX },
+        elements: safe.filter(d => !d.el.matches(':disabled,[aria-disabled="true"],input[type="file"]'))
+          .map(d => ({ ...serialize(d), options: selectOptions(d.el) })),
+        sensitive,
+        pageText: sensitive ? undefined : cleanText(topDoc.body?.innerText, 3000),
+      };
+    }
+
+    // 快决策只允许命中采集时的原节点，页面变化后不按名字猜测替代目标。
+    function decisionGuard(): boolean {
+      const { meta, target } = payload;
+      if (meta.url !== location.href || meta.timeOrigin !== performance.timeOrigin ||
+          meta.iw !== topWin.innerWidth || meta.ih !== topWin.innerHeight ||
+          meta.scrollX !== topWin.scrollX || meta.scrollY !== Math.round(topWin.scrollY)) return false;
+      if (!target) return true;
+      const el = reg.map.get(target.ref);
+      if (!el || !isVisible(el) || sensitiveField(el) || el.matches(':disabled,[aria-disabled="true"]')) return false;
+      if (accName(el).slice(0, 60) !== target.name ||
+          (roleOf(el) || el.tagName.toLowerCase()) !== target.role) return false;
+      const value = (el as HTMLInputElement).value;
+      if (typeof value === 'string' && value !== (target.value ?? '')) return false;
+      const options = selectOptions(el);
+      if (options?.length !== target.options?.length ||
+          options?.some((o, i) => o.value !== target.options[i].value || o.label !== target.options[i].label)) return false;
+      const center = centerOf(topRect(el));
+      if (center.x !== target.cx || center.y !== target.cy) return false;
+      let node: Element | null = el;
+      const rect = el.getBoundingClientRect();
+      let x = rect.left + rect.width / 2;
+      let y = rect.top + rect.height / 2;
+      while (node) {
+        const root = node.getRootNode() as Document | ShadowRoot;
+        const hit = root.elementFromPoint(x, y);
+        if (!hit || !node.contains(hit)) return false;
+        if ('host' in root) {
+          node = root.host;
+          continue;
+        }
+        node = root.defaultView?.frameElement ?? null;
+        if (node) {
+          const frame = node.getBoundingClientRect();
+          x += frame.left + node.clientLeft;
+          y += frame.top + node.clientTop;
+        }
+      }
+      return true;
     }
 
     // 轻量存在性探测（供 wait_for 轮询，避免每次全量 gather）
@@ -841,14 +904,15 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
       highlightElement(el, `input #${ref}`, 1200);
       scrollElIntoView(el);
       const v = String(value ?? '');
-      if (el instanceof HTMLSelectElement) {
-        const opts = Array.from(el.options);
+      if (el.tagName === 'SELECT') {
+        const select = el as HTMLSelectElement;
+        const opts = Array.from(select.options).filter(o => !o.matches(':disabled'));
         const opt =
           opts.find((o) => o.value === v) ??
           opts.find((o) => o.text.trim() === v.trim()) ??
           opts.find((o) => o.text.toLowerCase().includes(v.toLowerCase()));
         if (!opt) throw new Error(`No option matches "${v}". Available: ${opts.slice(0, 20).map((o) => o.text.trim()).join(' | ')}`);
-        el.value = opt.value;
+        select.value = opt.value;
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
         return { text: `Selected "${opt.text.trim()}" in ${descFor(el)}` };
@@ -1283,6 +1347,8 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
         return extractData(payload);
       case 'collect':
         return collect();
+      case 'decision_guard':
+        return decisionGuard();
       case 'probe':
         return probe(payload?.query, payload?.text, payload?.selector);
       case 'find':

@@ -109,3 +109,42 @@ test('probe 存在性探测（跨 shadow）', async () => {
   const none = await call('probe', { query: 'zzz-nonexistent-zzz' });
   assert.equal(none.matchCount, 0, '不存在则 0');
 });
+
+test('快路径排除密码和验证码字段，标明不可截图，保留普通搜索框', async () => {
+  await page.setContent(`<input type="password" value="private-password">
+    <input autocomplete="one-time-code" value="999123">
+    <input placeholder="短信验证码" value="789321">
+    <input type="search" placeholder="搜索" value="电脑">`);
+  const result = await call('collect', { forDecision: true });
+  assert.doesNotMatch(JSON.stringify(result), /private-password|999123|789321/);
+  assert.equal(result.sensitive, true);
+  assert.deepEqual(result.elements.map(e => e.value), ['电脑']);
+});
+
+test('快路径只操作同一页面中仍可点击的原目标', async () => {
+  await page.setContent('<button>详情</button>');
+  const { meta, elements } = await call('collect', { forDecision: true });
+  const check = () => call('decision_guard', { meta, target: elements[0] });
+  assert.equal(await check(), true);
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0"></div>'));
+  assert.equal(await check(), false);
+  await page.setContent('<button>详情</button>');
+  assert.equal(await check(), false);
+});
+
+test('快路径只提供可选下拉项，选项被替换后拒绝旧决定', async () => {
+  await page.setContent(`<select aria-label="城市"><option value="">请选择</option>
+    <option disabled value="x">停用</option><option value="sh">上海</option></select>`);
+  const { meta, elements } = await call('collect', { forDecision: true });
+  const target = elements[0];
+  assert.deepEqual(target.options, [{ value: 'sh', label: '上海' }]);
+  await page.evaluate(() => document.querySelector('option[value=sh]').value = 'bj');
+  assert.equal(await call('decision_guard', { meta, target }), false);
+});
+
+test('等待决策时用户已修改输入内容，不覆盖新值', async () => {
+  await page.setContent('<input aria-label="搜索" value="旧值">');
+  const { meta, elements } = await call('collect', { forDecision: true });
+  await page.fill('input', '新值');
+  assert.equal(await call('decision_guard', { meta, target: elements[0] }), false);
+});

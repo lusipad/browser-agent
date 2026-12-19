@@ -8,12 +8,19 @@ import {
   writeSynced,
 } from './syncStorage';
 
+export const SYSTEM1_PRESETS = {
+  typesafe: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-1.16.0' },
+  'google-decision': { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-decision-2' },
+  'decido-web': { baseUrl: 'http://127.0.0.1:8146/v1', model: 'decido-ai/decido-web-3-fast' },
+  'laya-local': { baseUrl: 'http://localhost:8000/v1', model: 'laya-modernbert-large' },
+  custom: { baseUrl: '', model: '' },
+};
+
 export const DEFAULT_SYSTEM1_CONFIG: System1Config = {
   enabled: false,
   provider: 'typesafe',
-  baseUrl: 'https://api.typesafe.ai/v1',
+  ...SYSTEM1_PRESETS.typesafe,
   apiKey: '',
-  model: 'jev-latest',
   minConfidence: 0.6,
   maxConsecutiveFastSteps: 8,
   visionEnabled: false,
@@ -183,7 +190,12 @@ export function mergeConfig(raw: unknown): AppConfig {
     defaultBindingId,
     safety: { ...DEFAULT_CONFIG.safety, ...(r.safety ?? {}) },
     advanced: { ...DEFAULT_CONFIG.advanced, ...(r.advanced ?? {}) },
-    system1: { ...DEFAULT_SYSTEM1_CONFIG, ...(r.system1 ?? {}) },
+    system1: {
+      ...DEFAULT_SYSTEM1_CONFIG,
+      ...SYSTEM1_PRESETS[r.system1?.provider ?? 'typesafe'],
+      ...r.system1,
+      visionEnabled: r.system1?.provider !== 'decido-web' && r.system1?.visionEnabled === true,
+    },
     webbridge: {
       enabled: r.webbridge?.enabled ?? false,
       url: r.webbridge?.url ?? 'ws://127.0.0.1:10086/ws',

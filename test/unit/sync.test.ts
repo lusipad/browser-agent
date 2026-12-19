@@ -65,6 +65,30 @@ test('mergeLocalSecrets: 本地密钥与云端配置正确合并', () => {
   assert.equal(merged.providers.find((p) => p.id === 'prov2')?.apiKey, '');
 });
 
+test('mergeLocalSecrets: 仅将决策密钥还原到原服务商和端点', () => {
+  const system1 = { ...DEFAULT_CONFIG.system1!, apiKey: 'ts-local' };
+  const { sanitized, secrets } = extractLocalSecrets({ ...DEFAULT_CONFIG, system1 });
+  assert.equal(mergeLocalSecrets(sanitized, secrets).system1?.apiKey, 'ts-local');
+  for (const patch of [{ provider: 'google-decision' as const }, { baseUrl: 'https://other.example.com/v1' }]) {
+    const changed = { ...sanitized, system1: { ...sanitized.system1!, ...patch } };
+    assert.equal(mergeLocalSecrets(changed, secrets).system1?.apiKey, '');
+  }
+});
+
+test('loadConfig: 旧决策密钥按本地配置还原，拒绝跟随其他设备更换端点', async (t) => {
+  const storage = chrome.storage;
+  t.after(() => { (globalThis as any).chrome.storage = storage; });
+  const local: Record<string, unknown> = { config: DEFAULT_CONFIG, local_api_keys: { __system1__: 'ts-legacy' } };
+  let synced = DEFAULT_CONFIG;
+  (globalThis as any).chrome.storage = {
+    local: { get: async (key: string) => ({ [key]: local[key] }) },
+    sync: { get: async () => ({ config: synced }) },
+  };
+  assert.equal((await loadConfig()).system1?.apiKey, 'ts-legacy');
+  synced = { ...synced, system1: { ...synced.system1!, baseUrl: 'https://other.example.com/v1' } };
+  assert.equal((await loadConfig()).system1?.apiKey, '');
+});
+
 test('syncStorage: readSynced, writeSynced 与 removeSynced 在 mock storage 下表现', async () => {
   const syncStore: Record<string, any> = {};
   const localStore: Record<string, any> = {};

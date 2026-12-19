@@ -1,24 +1,21 @@
 import { useState } from 'react';
 import type { System1Config, System1ProviderType } from '../../shared/types';
-import { DEFAULT_SYSTEM1_CONFIG } from '../../shared/settings';
+import { DEFAULT_SYSTEM1_CONFIG, SYSTEM1_PRESETS } from '../../shared/settings';
 import { useT } from '../../shared/i18nReact';
-import { executeSystem1Decision } from '../../system1';
+import { executeSystem1Decision, type System1DecisionRequest } from '../../system1';
 import { Field, NumberInput, Toggle, type PanelProps } from './common';
 
 export function DecisionPanel({ cfg, onChange }: PanelProps) {
   const t = useT();
   const sys1 = cfg.system1 ?? DEFAULT_SYSTEM1_CONFIG;
-
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{
-    ok: boolean;
-    latencyMs?: number;
-    action?: string;
-    model?: string;
-    message?: string;
-  } | null>(null);
+  const preset = SYSTEM1_PRESETS[sys1.provider];
+  const domOnly = sys1.provider === 'decido-web';
+  const [testRequest, setTestRequest] = useState<AbortController | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   function patchSys1(patch: Partial<System1Config>) {
+    testRequest?.abort();
+    setTestResult(null);
     void onChange({
       ...cfg,
       system1: {
@@ -30,40 +27,58 @@ export function DecisionPanel({ cfg, onChange }: PanelProps) {
   }
 
   async function handleTestConnection() {
-    setTesting(true);
+    const controller = new AbortController();
+    setTestRequest(controller);
     setTestResult(null);
     const start = performance.now();
     try {
-      const dummyState: any = {
+      const dummyState: System1DecisionRequest = {
         goal: 'Click the confirm button to continue',
         elements: [
-          { ref: '1', role: 'button', name: 'Confirm', inView: true, x: 100, y: 200 },
-          { ref: '2', role: 'button', name: 'Cancel', inView: true, x: 200, y: 200 },
+          { ref: '1', role: 'button', name: 'Confirm', inView: true, x: 80, y: 60 },
+          { ref: '2', role: 'button', name: 'Cancel', inView: true, x: 240, y: 60 },
         ],
         pageUrl: 'https://example.com/test',
         pageTitle: 'Test Checkout Page',
       };
-      if (sys1.visionEnabled) {
-        dummyState.screenshot =
-          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      if (sys1.visionEnabled && !domOnly) {
+        const canvas = document.createElement('canvas');
+        dummyState.screenshotWidth = canvas.width = 320;
+        dummyState.screenshotHeight = canvas.height = 120;
+        const ctx = canvas.getContext('2d')!;
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = 'black';
+        ctx.font = '18px sans-serif';
+        ctx.textAlign = 'center';
+        for (const el of dummyState.elements) {
+          ctx.strokeRect(el.x! - 60, 38, 120, 44);
+          ctx.fillText(el.name, el.x!, 66);
+        }
+        dummyState.screenshot = canvas.toDataURL();
       }
 
-      const decision = await executeSystem1Decision(sys1, dummyState);
+      const decision = await executeSystem1Decision(sys1, dummyState, controller.signal);
+      if (controller.signal.aborted) return;
       const elapsed = Math.round(performance.now() - start);
+      const action = `${decision.action}${decision.targetRef ? ` [${decision.targetRef}]` : ''}`;
+      const model = decision.model || sys1.model.trim() || preset.model;
+      const ok = decision.action === 'CLICK' && decision.targetRef === '1' && decision.confidence >= sys1.minConfidence;
 
       setTestResult({
-        ok: true,
-        latencyMs: decision.latencyMs ?? elapsed,
-        action: `${decision.action}${decision.targetRef ? ` [${decision.targetRef}]` : ''}`,
-        model: sys1.model || (sys1.provider === 'laya-local' ? 'laya-modernbert-large' : 'jev-latest'),
+        ok,
+        message: ok
+          ? t('opt.decision.testSuccess', [model, action, decision.latencyMs ?? elapsed])
+          : t('opt.decision.unexpected', [model, action, decision.confidence.toFixed(2), sys1.minConfidence]),
       });
     } catch (err: any) {
+      if (controller.signal.aborted) return;
       setTestResult({
         ok: false,
-        message: err.message || String(err),
+        message: t('opt.decision.testFail', [err.message || String(err)]),
       });
     } finally {
-      setTesting(false);
+      setTestRequest(null);
     }
   }
 
@@ -110,33 +125,13 @@ export function DecisionPanel({ cfg, onChange }: PanelProps) {
               <select
                 value={sys1.provider}
                 onChange={(e) => {
-                  const p = e.target.value as System1ProviderType;
-                  if (p === 'typesafe') {
-                    patchSys1({
-                      provider: p,
-                      baseUrl: 'https://api.typesafe.ai/v1',
-                      model: 'jev-latest',
-                    });
-                  } else if (p === 'google-decision') {
-                    patchSys1({
-                      provider: p,
-                      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-                      model: 'gemini-decision-1',
-                      visionEnabled: true,
-                    });
-                  } else if (p === 'laya-local') {
-                    patchSys1({
-                      provider: p,
-                      baseUrl: 'http://localhost:8000/v1',
-                      model: 'laya-modernbert-large',
-                    });
-                  } else {
-                    patchSys1({ provider: p });
-                  }
+                  const provider = e.target.value as System1ProviderType;
+                  patchSys1({ provider, ...SYSTEM1_PRESETS[provider], apiKey: '', visionEnabled: false });
                 }}
               >
                 <option value="typesafe">{t('opt.system1.provider.typesafe')}</option>
                 <option value="google-decision">{t('opt.system1.provider.google')}</option>
+                <option value="decido-web">{t('opt.system1.provider.decido')}</option>
                 <option value="laya-local">{t('opt.system1.provider.laya')}</option>
                 <option value="custom">{t('opt.system1.provider.custom')}</option>
               </select>
@@ -147,27 +142,15 @@ export function DecisionPanel({ cfg, onChange }: PanelProps) {
                 <input
                   type="text"
                   value={sys1.baseUrl}
-                  placeholder={
-                    sys1.provider === 'google-decision'
-                      ? 'https://generativelanguage.googleapis.com/v1beta'
-                      : sys1.provider === 'laya-local'
-                      ? 'http://localhost:8000/v1'
-                      : 'https://api.typesafe.ai/v1'
-                  }
-                  onChange={(e) => patchSys1({ baseUrl: e.target.value })}
+                  placeholder={preset.baseUrl}
+                  onChange={(e) => patchSys1({ baseUrl: e.target.value, apiKey: '' })}
                 />
               </Field>
-              <Field label={t('opt.system1.apiKey')}>
+              <Field label={t('opt.system1.apiKey')} hint={t('opt.system1.keyHint')}>
                 <input
                   type="password"
                   value={sys1.apiKey}
-                  placeholder={
-                    sys1.provider === 'google-decision'
-                      ? 'AIzaSy... (Gemini API Key)'
-                      : sys1.provider === 'laya-local'
-                      ? '本地通常无需 Key (可选)'
-                      : 'ts-***'
-                  }
+                  placeholder={sys1.provider === 'google-decision' ? 'AIza...' : sys1.provider === 'typesafe' ? 'ts-***' : ''}
                   onChange={(e) => patchSys1({ apiKey: e.target.value })}
                 />
               </Field>
@@ -178,45 +161,43 @@ export function DecisionPanel({ cfg, onChange }: PanelProps) {
                 <input
                   type="text"
                   value={sys1.model}
-                  placeholder={
-                    sys1.provider === 'google-decision'
-                      ? 'gemini-decision-1'
-                      : sys1.provider === 'laya-local'
-                      ? 'laya-modernbert-large'
-                      : 'jev-latest'
-                  }
+                  placeholder={preset.model}
                   onChange={(e) => patchSys1({ model: e.target.value })}
                 />
               </Field>
             </div>
 
             <div style={{ marginTop: 14 }}>
-              <Toggle
-                checked={!!sys1.visionEnabled}
-                onChange={(v) => patchSys1({ visionEnabled: v })}
-                label={t('opt.system1.vision')}
-                hint={t('opt.system1.visionHint')}
-              />
+              {domOnly ? (
+                <p className="hint">{t('opt.system1.decidoHint')}</p>
+              ) : (
+                <Toggle
+                  checked={!!sys1.visionEnabled}
+                  onChange={(v) => patchSys1({ visionEnabled: v })}
+                  label={t('opt.system1.vision')}
+                  hint={t('opt.system1.visionHint')}
+                />
+              )}
             </div>
           </div>
 
           {/* ⚡ 连通性测试与时延 Benchmark */}
           <div className="card">
             <h2 style={{ fontSize: '0.95rem', fontWeight: 600, margin: '0 0 10px 0' }}>
-              ⚡ 连通性测试与时延评估
+              {t('opt.decision.testTitle')}
             </h2>
             <p className="hint" style={{ margin: '0 0 14px 0', fontSize: '0.85rem', color: 'var(--text-dim)' }}>
-              模拟发送一个 DOM 动作分类请求，即时检验端点是否可用，并测试端到端决策时延（通常在 4ms ~ 50ms）。
+              {t('opt.decision.testHint')}
             </p>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn primary"
-                disabled={testing}
+                disabled={!!testRequest}
                 onClick={handleTestConnection}
                 style={{ padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: 6 }}
               >
-                {testing ? t('opt.decision.testing') : t('opt.decision.testBtn')}
+                {testRequest ? t('opt.decision.testing') : t('opt.decision.testBtn')}
               </button>
 
               {testResult && (
@@ -230,13 +211,7 @@ export function DecisionPanel({ cfg, onChange }: PanelProps) {
                     border: `1px solid ${testResult.ok ? 'rgba(63, 185, 80, 0.3)' : 'rgba(229, 72, 77, 0.3)'}`,
                   }}
                 >
-                  {testResult.ok
-                    ? t('opt.decision.testSuccess', [
-                        testResult.model || sys1.model,
-                        testResult.action || 'OK',
-                        testResult.latencyMs ?? 0,
-                      ])
-                    : t('opt.decision.testFail', [testResult.message || 'Error'])}
+                  {testResult.message}
                 </div>
               )}
             </div>

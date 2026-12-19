@@ -1,5 +1,6 @@
 // chrome.debugger（CDP）会话管理：可信输入事件、截图、控制台与网络日志缓冲
 import { truncate } from '../shared/util';
+import { abortableDelay } from '../providers/types';
 
 export interface ConsoleEntry {
   level: string;
@@ -72,6 +73,13 @@ export function send(tabId: number, method: string, params?: Record<string, unkn
   return chrome.debugger.sendCommand({ tabId }, method, params ?? {}) as Promise<any>;
 }
 
+/** Chrome 首次显示调试提示条时会异步缩小视口。先等首轮布局，再采集位置。 */
+export async function prepareInputViewport(tabId: number, signal: AbortSignal): Promise<void> {
+  if (stateFor(tabId).attached) return;
+  await ensureAttached(tabId);
+  await abortableDelay(250, signal);
+}
+
 export async function ensureAttached(tabId: number): Promise<void> {
   const s = stateFor(tabId);
   touchActivity(s, tabId);
@@ -122,8 +130,9 @@ export function getOpenDialog(tabId: number): DialogInfo | null {
   return s?.openDialog ?? null;
 }
 
-export async function handleDialog(tabId: number, accept: boolean, promptText?: string): Promise<void> {
+export async function handleDialog(tabId: number, accept: boolean, promptText?: string, signal?: AbortSignal): Promise<void> {
   await ensureAttached(tabId);
+  signal?.throwIfAborted();
   await send(tabId, 'Page.handleJavaScriptDialog', {
     accept,
     promptText: promptText ?? undefined,
@@ -144,8 +153,9 @@ export async function detachAll(): Promise<number> {
 }
 
 /** 在页面主世界执行表达式并取回 JSON 值（用于 javascript_tool 与视口信息） */
-export async function evalInPage(tabId: number, expression: string): Promise<any> {
+export async function evalInPage(tabId: number, expression: string, signal?: AbortSignal): Promise<any> {
   await ensureAttached(tabId);
+  signal?.throwIfAborted();
   const r = await send(tabId, 'Runtime.evaluate', {
     expression,
     returnByValue: true,

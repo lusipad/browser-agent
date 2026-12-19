@@ -1,5 +1,5 @@
 // computer 工具：截图 + 可信鼠标/键盘事件（复刻 Claude in Chrome / computer-use 的动作集）
-import { sleep } from '../../shared/util';
+import { abortableDelay } from '../../providers/types';
 import { ensureAttached, send } from '../cdp';
 import { runInPage } from '../inject';
 import { confirmSensitive } from '../permissions';
@@ -114,14 +114,17 @@ async function mouseEvent(
   });
 }
 
-async function clickAt(tabId: number, x: number, y: number, button: MouseButton, clicks: number): Promise<void> {
+async function clickAt(tabId: number, x: number, y: number, button: MouseButton, clicks: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
   await mouseEvent(tabId, 'mouseMoved', x, y);
-  await sleep(30);
+  await abortableDelay(30, signal);
   for (let i = 1; i <= clicks; i++) {
+    signal.throwIfAborted();
     await mouseEvent(tabId, 'mousePressed', x, y, { button, clickCount: i });
     await mouseEvent(tabId, 'mouseReleased', x, y, { button, clickCount: i });
-    if (i < clicks) await sleep(60);
+    if (i < clicks) await abortableDelay(60, signal);
   }
+  signal.throwIfAborted();
 }
 
 // ---------------- 坐标解析 ----------------
@@ -129,15 +132,17 @@ async function resolvePoint(
   ctx: ToolCtx,
   input: Record<string, any>,
   action: string,
+  signal: AbortSignal,
 ): Promise<{ x: number; y: number; note: string }> {
   if (input.ref) {
     const info = await runInPage(ctx.tabId, 'element_info', { ref: input.ref });
+    signal.throwIfAborted();
     let { x, y } = info;
     if (!info.inViewport) {
       const s = await runInPage(ctx.tabId, 'scroll_to', { ref: input.ref });
       x = s.x;
       y = s.y;
-      await sleep(150);
+      await abortableDelay(150, signal);
     }
     // Live visual feedback: highlight the element on the webpage
     void runInPage(ctx.tabId, 'highlight', {
@@ -156,17 +161,18 @@ async function resolvePoint(
 }
 
 /** 动作后的稳定等待：短暂 settle + 若触发了导航则等待加载完成 */
-async function settle(ctx: ToolCtx): Promise<void> {
-  try {
-    const t = await chrome.tabs.get(ctx.tabId);
-    if (t.status === 'loading') {
-      await waitForLoad(ctx.tabId, 10000);
-    } else {
-      await runInPage(ctx.tabId, 'page_settle', { timeoutMs: 1500, quietMs: 150 }).catch(() => sleep(200));
-    }
-  } catch {
-    await sleep(200);
+async function settle(ctx: ToolCtx, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const t = await chrome.tabs.get(ctx.tabId).catch(() => null);
+  signal.throwIfAborted();
+  if (t?.status === 'loading') {
+    await waitForLoad(ctx.tabId, 10000, signal);
+  } else if (t) {
+    await runInPage(ctx.tabId, 'page_settle', { timeoutMs: 1500, quietMs: 150 }).catch(() => abortableDelay(200, signal));
+  } else {
+    await abortableDelay(200, signal);
   }
+  signal.throwIfAborted();
 }
 
 export const computerTool: ToolDef = {
@@ -202,8 +208,11 @@ export const computerTool: ToolDef = {
   },
   needsTab: true,
   async run(ctx, input) {
+    const signal = ctx.session.controller?.signal ?? new AbortController().signal;
+    signal.throwIfAborted();
     const action = String(input.action ?? '');
     await ensureAttached(ctx.tabId);
+    signal.throwIfAborted();
     ctx.session.currentTabId = ctx.tabId;
 
     switch (action) {
@@ -214,19 +223,20 @@ export const computerTool: ToolDef = {
       case 'right_click':
       case 'double_click':
       case 'triple_click': {
-        const p = await resolvePoint(ctx, input, action);
+        const p = await resolvePoint(ctx, input, action, signal);
         const button: MouseButton = action === 'right_click' ? 'right' : 'left';
         const clicks = action === 'double_click' ? 2 : action === 'triple_click' ? 3 : 1;
-        await clickAt(ctx.tabId, p.x, p.y, button, clicks);
+        await clickAt(ctx.tabId, p.x, p.y, button, clicks, signal);
         void runInPage(ctx.tabId, 'pointer_ripple', { x: p.x, y: p.y }).catch(() => {});
-        await settle(ctx);
+        await settle(ctx, signal);
         return withAutoShot(ctx.session, ctx.tabId, `Performed ${action} at css(${p.x},${p.y})${p.note}.`);
       }
 
       case 'hover': {
-        const p = await resolvePoint(ctx, input, action);
+        const p = await resolvePoint(ctx, input, action, signal);
+        signal.throwIfAborted();
         await mouseEvent(ctx.tabId, 'mouseMoved', p.x, p.y);
-        await sleep(300);
+        await abortableDelay(300, signal);
         return withAutoShot(ctx.session, ctx.tabId, `Hovering at css(${p.x},${p.y})${p.note}.`);
       }
 
@@ -236,12 +246,14 @@ export const computerTool: ToolDef = {
         let note = '';
         if (input.ref) {
           const f = await runInPage(ctx.tabId, 'focus', { ref: input.ref });
+          signal.throwIfAborted();
           if (f.isPassword) {
             await confirmSensitive(ctx.session, 'password', `智能体想向密码输入框输入内容（${text.length} 个字符）。`);
           }
           note = ` into ref ${input.ref}`;
         } else {
           const a = await runInPage(ctx.tabId, 'active_info', {});
+          signal.throwIfAborted();
           if (a.isPassword) {
             await confirmSensitive(ctx.session, 'password', `智能体想向密码输入框输入内容（${text.length} 个字符）。`);
           }
@@ -249,8 +261,9 @@ export const computerTool: ToolDef = {
             note = ' (warning: no editable element focused — click the field first or pass ref)';
           }
         }
+        signal.throwIfAborted();
         await send(ctx.tabId, 'Input.insertText', { text });
-        await settle(ctx);
+        await settle(ctx, signal);
         return withAutoShot(ctx.session, ctx.tabId, `Typed ${text.length} chars${note}.`);
       }
 
@@ -258,14 +271,14 @@ export const computerTool: ToolDef = {
         const combo = String(input.text ?? '');
         if (!combo) throw new Error('computer key: "text" is required (e.g. "Enter", "Control+a")');
         await pressCombo(ctx.tabId, combo);
-        await settle(ctx);
+        await settle(ctx, signal);
         return withAutoShot(ctx.session, ctx.tabId, `Pressed ${combo}.`);
       }
 
       case 'scroll': {
         let x: number, y: number;
         if (input.ref || input.coordinate) {
-          const p = await resolvePoint(ctx, input, action);
+          const p = await resolvePoint(ctx, input, action, signal);
           x = p.x;
           y = p.y;
         } else {
@@ -278,8 +291,9 @@ export const computerTool: ToolDef = {
         const amount = Math.min(20000, Math.max(40, Number(input.scroll_amount ?? 600)));
         const deltaX = dir === 'left' ? -amount : dir === 'right' ? amount : 0;
         const deltaY = dir === 'up' ? -amount : dir === 'down' ? amount : 0;
+        signal.throwIfAborted();
         await mouseEvent(ctx.tabId, 'mouseWheel', x, y, { deltaX, deltaY });
-        await sleep(350);
+        await abortableDelay(350, signal);
         return withAutoShot(ctx.session, ctx.tabId, `Scrolled ${dir} by ${amount}px.`);
       }
 
@@ -292,22 +306,29 @@ export const computerTool: ToolDef = {
         const p1 = imageToCss(ctx.tabId, Number(s[0]), Number(s[1]));
         const p2 = imageToCss(ctx.tabId, Number(e[0]), Number(e[1]));
         await mouseEvent(ctx.tabId, 'mouseMoved', p1.x, p1.y);
+        signal.throwIfAborted();
         await mouseEvent(ctx.tabId, 'mousePressed', p1.x, p1.y, { button: 'left', clickCount: 1 });
         const steps = 12;
-        for (let i = 1; i <= steps; i++) {
-          const mx = Math.round(p1.x + ((p2.x - p1.x) * i) / steps);
-          const my = Math.round(p1.y + ((p2.y - p1.y) * i) / steps);
-          await mouseEvent(ctx.tabId, 'mouseMoved', mx, my, { buttons: 1 });
-          await sleep(16);
+        let { x, y } = p1;
+        try {
+          for (let i = 1; i <= steps; i++) {
+            signal.throwIfAborted();
+            x = Math.round(p1.x + ((p2.x - p1.x) * i) / steps);
+            y = Math.round(p1.y + ((p2.y - p1.y) * i) / steps);
+            await mouseEvent(ctx.tabId, 'mouseMoved', x, y, { buttons: 1 });
+            await abortableDelay(16, signal);
+          }
+        } finally {
+          // 接管时在当前位置松开已按下的按键，不继续拖至终点。
+          await mouseEvent(ctx.tabId, 'mouseReleased', x, y, { button: 'left', clickCount: 1 });
         }
-        await mouseEvent(ctx.tabId, 'mouseReleased', p2.x, p2.y, { button: 'left', clickCount: 1 });
-        await settle(ctx);
+        await settle(ctx, signal);
         return withAutoShot(ctx.session, ctx.tabId, `Dragged from css(${p1.x},${p1.y}) to css(${p2.x},${p2.y}).`);
       }
 
       case 'wait': {
         const ms = Math.min(5000, Math.max(100, Number(input.duration_ms ?? 1000)));
-        await sleep(ms);
+        await abortableDelay(ms, signal);
         return withAutoShot(ctx.session, ctx.tabId, `Waited ${ms}ms.`);
       }
 

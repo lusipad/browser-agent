@@ -1,6 +1,13 @@
 // 后台面向用户的文案（agent 状态/错误、权限授权卡片、释放控制提示）。
 // 只翻译“展示给用户”的字符串；发给模型的英文（工具描述、tool_result、系统提示）保持不变。
 export const backgroundDict = {
+  'live.thinking': { zh: '正在判断下一步', en: 'Choosing the next step' },
+  'live.click': { zh: '点击', en: 'Click' },
+  'live.input': { zh: '填写', en: 'Fill in' },
+  'live.navigate': { zh: '打开 {0}', en: 'Open {0}' },
+  'bg.livePaused': { zh: '已暂停。继续前会重新检查页面。', en: 'Paused. The page will be checked again before continuing.' },
+  'bg.liveTakeover': { zh: '已交给你操作。点击继续或输入新指令。', en: 'You have control. Resume or enter a new instruction.' },
+  'bg.liveInterrupted': { zh: '上一步已中断', en: 'Previous step interrupted' },
   // agent 状态 / 错误
   'bg.noModel': { zh: '未找到所选模型，请到设置页配置模型后重试。', en: 'Selected model not found. Configure a model in Settings and retry.' },
   'bg.providerMissing': { zh: '模型 {0} 引用的服务商不存在，请检查设置。', en: 'The provider referenced by model {0} does not exist. Check Settings.' },

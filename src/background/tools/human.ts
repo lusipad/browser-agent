@@ -27,24 +27,31 @@ export const humanInterventionTool: ToolDef = {
   async run(ctx, input) {
     const reason = (input.reason as any) || 'captcha';
     const instruction = String(input.instruction || '请在页面上完成验证后点击继续');
+    const signal = ctx.session.controller?.signal;
 
+    signal?.throwIfAborted();
     try {
       await chrome.tabs.update(ctx.tabId, { active: true });
+      signal?.throwIfAborted();
       if (ctx.session.windowId != null) {
         await chrome.windows.update(ctx.session.windowId, { focused: true });
       }
-      void runInPage(ctx.tabId, 'hud_update', { text: `⚠️ 人工协同: ${instruction}`, status: 'running' }).catch(() => {});
+      if (!signal?.aborted && !ctx.session.live?.active) {
+        void runInPage(ctx.tabId, 'hud_update', { text: `⚠️ 人工协同: ${instruction}`, status: 'running' }).catch(() => {});
+      }
     } catch {}
 
+    signal?.throwIfAborted();
     await ctx.session.requestHumanIntervention({
       title: ctx.session.t('human.title'),
       hint: instruction,
       reason,
     });
 
-    try {
+    signal?.throwIfAborted();
+    if (!ctx.session.live?.active) {
       void runInPage(ctx.tabId, 'hud_update', { text: '✓ 验证已完成，智能体继续执行中...', status: 'running' }).catch(() => {});
-    } catch {}
+    }
 
     return {
       content: [

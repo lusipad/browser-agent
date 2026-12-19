@@ -19,6 +19,7 @@ import { errText, textOfBlocks, truncate, uid } from '../shared/util';
 import { runInPage } from './inject';
 import { ensureSiteAllowed } from './permissions';
 import { captureScreenshot } from './screenshot';
+import { prepareInputViewport } from './cdp';
 import type { Session } from './session';
 import { executeToolUse, toolSpecs } from './tools/registry';
 import { isBindingEnabled } from '../shared/models';
@@ -30,10 +31,11 @@ const VALIDATOR_CAP = 2;
 export async function runTurn(
   session: Session,
   userText: string,
-  opts?: { continuation?: boolean; region?: RegionSnippet },
+  opts?: { continuation?: boolean; region?: RegionSnippet; restarted?: boolean },
 ): Promise<boolean> {
   const continuation = !!opts?.continuation;
   session.cfg = await loadConfig();
+  if (session.live.active && session.aborted) return false;
 
   const trimmed = userText.trim();
   if (trimmed === '/compact' || trimmed.startsWith('/compact ')) {
@@ -142,6 +144,12 @@ export async function runTurn(
     vision: session.effectiveVision(),
     screenshotMaxWidth: adv.screenshotMaxWidth,
   });
+  if (opts?.restarted) {
+    sysBase += '\nThe user interrupted the previous run. Follow the latest instruction. Inspect the current page again before acting. Discard earlier targets and never repeat an unverified submission.';
+  }
+  if (session.live.active && session.live.state.mode === 'guide') {
+    sysBase += '\nGuide the user one action at a time. Use the normal tool for the next action to point to its target. The user will perform the action. Do not claim it was executed.';
+  }
 
   if (session.activeSkill) {
     const skill = session.activeSkill;
@@ -369,22 +377,20 @@ export async function runTurn(
         const toolItemId = uid('t');
         const summary = summarizeArgs(tu.name, tu.input as Record<string, any>);
         session.upsert({ kind: 'tool', id: toolItemId, name: tu.name, summary, status: 'running' });
-        if (session.currentTabId != null) {
-          void runInPage(session.currentTabId, 'hud_update', { text: `${tu.name}: ${summary}`, status: 'running' }).catch(() => {});
-        }
-
         const out = await executeToolUse(session, tu);
 
         const images = out.content.filter((c): c is ImageBlock => c.type === 'image');
-        session.upsert({
-          kind: 'tool',
-          id: toolItemId,
-          name: tu.name,
-          summary,
-          status: out.isError ? 'error' : 'ok',
-          detail: truncate(textOfBlocks(out.content), 4000),
-          images: images.length ? images.map((im) => `data:${im.mediaType};base64,${im.data}`) : undefined,
-        });
+        session.upsert(session.aborted && out.isError
+          ? { kind: 'info', id: toolItemId, text: session.t('bg.liveInterrupted') }
+          : {
+            kind: 'tool',
+            id: toolItemId,
+            name: tu.name,
+            summary,
+            status: out.isError ? 'error' : 'ok',
+            detail: truncate(textOfBlocks(out.content), 4000),
+            images: images.length ? images.map((im) => `data:${im.mediaType};base64,${im.data}`) : undefined,
+          });
         pruneTimelineImages(session, 6);
 
         resultBlocks.push({ type: 'tool_result', toolUseId: tu.id, toolName: tu.name, content: out.content, isError: out.isError });
@@ -399,18 +405,23 @@ export async function runTurn(
           action: 'continue',
         });
     }
-    if (session.aborted) session.info(session.t('bg.stopped'));
+    if (session.aborted && !session.live.busy) session.info(session.t('bg.stopped'));
   } catch (e) {
-    if (session.aborted || (e instanceof DOMException && e.name === 'AbortError')) session.info(session.t('bg.stopped'));
-    else if (e instanceof DOMException && e.name === 'TimeoutError') session.error(session.t('bg.timeout', [Math.round(adv.requestTimeoutMs / 1000)]));
+    if (session.aborted || (e instanceof DOMException && e.name === 'AbortError')) {
+      if (!session.live.busy) session.info(session.t('bg.stopped'));
+    } else if (e instanceof DOMException && e.name === 'TimeoutError') session.error(session.t('bg.timeout', [Math.round(adv.requestTimeoutMs / 1000)]));
     else session.error(classifyProviderError(e) || errText(e));
   } finally {
     clearInterval(keepalive);
+    if (session.aborted) {
+      for (const item of session.timeline) {
+        if (item.kind === 'assistant' && !item.done) {
+          session.upsert({ ...item, done: true, text: item.text || session.t('bg.liveInterrupted') });
+        }
+      }
+    }
     session.running = false;
     session.controller = null;
-    if (session.currentTabId != null) {
-      void runInPage(session.currentTabId, 'hud_update', { status: 'hidden' }).catch(() => {});
-    }
     await session.persist();
     session.emit({ type: 'run_state', running: false });
   }
@@ -429,7 +440,7 @@ function streamOnce(
   onReasoning?: (d: string) => void,
 ) {
   const adv = session.cfg.advanced;
-  return openaiStream({
+  return session.live.thinking(() => openaiStream({
     provider,
     model,
     binding,
@@ -443,7 +454,7 @@ function streamOnce(
     retries: adv.maxRetries,
     onText,
     onReasoning,
-  });
+  }));
 }
 
 function accrueUsage(
@@ -746,8 +757,12 @@ async function tryLevel0Step(session: Session, verifyClick: (intent: string) => 
     const url = new URL(target).href;
     await ensureSiteAllowed(session, url, session.t('bg.purposeNavigate', [url.slice(0, 120)]));
     session.controller?.signal.throwIfAborted();
-    if (tab.url !== url) await chrome.tabs.update(tabId, { url });
-    if (tab.url !== url || tab.status !== 'complete') await waitForLoad(tabId);
+    if (tab.url !== url) {
+      await session.live.preview(null, session.t('live.navigate', [new URL(url).hostname]));
+      session.controller?.signal.throwIfAborted();
+      await chrome.tabs.update(tabId, { url });
+    }
+    if (tab.url !== url || tab.status !== 'complete') await waitForLoad(tabId, undefined, session.controller?.signal);
     const current = await chrome.tabs.get(tabId);
     if (current.status !== 'complete' || current.url !== url) throw unverified;
     desc = `Navigated to ${url}`;
@@ -757,6 +772,9 @@ async function tryLevel0Step(session: Session, verifyClick: (intent: string) => 
     const value = recipe.valueTemplate ?? '';
     if (recipe.action === 'input' && (!value || /\{\{|\[自主推导:/.test(value))) return false;
     await ensureSiteAllowed(session, tab.url, session.t('bg.purposeExec', [recipe.action]));
+    await session.live.preview(tabId, session.t(recipe.action === 'input' ? 'live.input' : 'live.click'), {
+      selector: recipe.selector,
+    });
     session.controller?.signal.throwIfAborted();
 
     const [dispatch] = await chrome.scripting.executeScript({
@@ -802,7 +820,7 @@ async function tryLevel0Step(session: Session, verifyClick: (intent: string) => 
     if (!result) throw unverified;
     if (!result.confirmed) {
       if (recipe.action !== 'click') throw unverified;
-      await waitForLoad(tabId);
+      await waitForLoad(tabId, undefined, session.controller?.signal);
       const current = await chrome.tabs.get(tabId);
       const followedLink = result.href && current.url === result.href && current.url !== tab.url && current.status === 'complete';
       if (!followedLink && !(await verifyClick(step.intent))) throw unverified;
@@ -813,7 +831,6 @@ async function tryLevel0Step(session: Session, verifyClick: (intent: string) => 
     }
   }
   session.controller?.signal.throwIfAborted();
-  void runInPage(tabId, 'hud_update', { text: `Level 0: ${desc}`, status: 'running' }).catch(() => {});
   session.upsert({ kind: 'tool', id: uid('t'), name: '⚡ Level 0 (确定性重放)', summary: desc, status: 'ok' });
   return true;
 }
@@ -847,6 +864,12 @@ async function trySystem1FastStep(
 
   await ensureSiteAllowed(session, tab.url, session.t('bg.purposeDecision', [sys1Cfg.model]));
   session.controller?.signal.throwIfAborted();
+  const wantsImage = sys1Cfg.visionEnabled && sys1Cfg.provider !== 'decido-web';
+  if (wantsImage && session.controller) {
+    await prepareInputViewport(tabId, session.controller.signal).catch(() => {});
+    session.controller.signal.throwIfAborted();
+    if ((await chrome.tabs.get(tabId)).url !== tab.url) return null;
+  }
   let collected: any;
   try {
     collected = await runInPage(tabId, 'collect', { forDecision: true });
@@ -868,12 +891,12 @@ async function trySystem1FastStep(
 
   try {
     const shotOptions = { maxWidth: session.cfg.advanced.screenshotMaxWidth, quality: 75 };
-    const shot = sys1Cfg.visionEnabled && sys1Cfg.provider !== 'decido-web' && !collected.sensitive
+    const shot = wantsImage && !collected.sensitive
       ? await captureScreenshot(tabId, shotOptions).catch(() => undefined) : undefined;
     if (!s1Elements.length && !pageText && !shot) return null;
     if (shot && await runInPage(tabId, 'decision_guard', { meta }) !== true) return null;
     if (session.aborted || session.currentTabId !== tabId || (await chrome.tabs.get(tabId)).url !== tab.url) return null;
-    const decision = await executeSystem1Decision(
+    const decision = await session.live.thinking(() => executeSystem1Decision(
       sys1Cfg,
       {
         goal,
@@ -890,11 +913,11 @@ async function trySystem1FastStep(
         screenshotHeight: shot?.h,
       },
       session.controller?.signal,
-    );
+    ));
 
     if (decision.confidence <= 0 || decision.confidence < sys1Cfg.minConfidence) return null;
     const target = s1Elements.find((e: System1Element) => e.ref === decision.targetRef);
-    if (decision.coordinate && (!shot || (await captureScreenshot(tabId, shotOptions)).data !== shot.data)) return null;
+    if (decision.coordinate && !shot) return null;
     if (decision.action !== 'BLOCKED' && await runInPage(tabId, 'decision_guard', { meta, target }) !== true) return null;
     if (session.aborted || session.currentTabId !== tabId) return null;
 
@@ -922,7 +945,15 @@ async function trySystem1FastStep(
       status: 'running',
     });
 
-    const res = await executeFastAction(session, decision, s1Elements);
+    // 画布内容可以在等待确认期间改变，必须在预览撤下后、鼠标派发前核对原图。
+    const verifyFrame = decision.coordinate && shot
+      ? async () => (await captureScreenshot(tabId, shotOptions)).data === shot.data
+      : undefined;
+    const res = await executeFastAction(session, decision, s1Elements, verifyFrame);
+    if (session.aborted && !res.executed) {
+      session.upsert({ kind: 'info', id: toolItemId, text: session.t('bg.liveInterrupted') });
+      return null;
+    }
 
     session.upsert({
       kind: 'tool',
@@ -942,7 +973,7 @@ async function trySystem1FastStep(
 
     return res;
   } catch (e) {
-    session.info(`⚡ System 1 快决策跳过: ${truncate(errText(e), 120)}`);
+    if (!session.aborted) session.info(`⚡ System 1 快决策跳过: ${truncate(errText(e), 120)}`);
     return null;
   }
 }

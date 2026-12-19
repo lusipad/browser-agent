@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../shared/i18nReact';
-import type { RegionSnippet } from '../../shared/types';
+import type { LiveCommand, LiveMode, LiveState, RegionSnippet } from '../../shared/types';
 import type { SkillMeta } from '../../shared/skill';
 
 interface Props {
@@ -16,7 +16,55 @@ interface Props {
   onToggleSkills?: () => void;
   onToggleHistory?: () => void;
   onSend: (text: string, region?: RegionSnippet) => void;
-  onAbort: () => void;
+  live: LiveState;
+  onMode: (mode: LiveMode) => void;
+  onControl: (action: LiveCommand) => void;
+}
+
+function LiveControls({ running, live, onMode, onControl }: Props) {
+  const t = useT();
+  if (!running) {
+    return (
+      <div className="live-modes" role="group" aria-label={t('live.mode')}>
+        {(['auto', 'confirm', 'guide'] as const).map(mode => (
+          <button key={mode} type="button" data-live-mode={mode} aria-pressed={live.mode === mode}
+            title={t(`live.${mode}Hint`)} onClick={() => onMode(mode)}>
+            {t(`live.mode.${mode}`)}
+          </button>
+        ))}
+      </div>
+    );
+  }
+  const canResume = live.phase === 'paused' || live.phase === 'takeover';
+  const canConfirm = live.mode === 'confirm' && live.phase === 'preview' && live.previewId;
+  const status = canConfirm ? t('live.awaiting') : t(`live.${live.phase === 'idle' ? 'running' : live.phase}`);
+  return (
+    <div className="live-session" data-phase={live.phase}>
+      <div role="status" aria-atomic="true">
+        <div className="live-status">
+          <strong>{status}</strong>
+          <span>{t(`live.mode.${live.mode}`)}</span>
+        </div>
+        {live.label && <div className="live-target" title={live.label}>{live.label}</div>}
+      </div>
+      <div className="live-actions">
+        {canConfirm && (
+          <button data-live-action="confirm" onClick={() => onControl('confirm')}>{t('live.confirm')}</button>
+        )}
+        {canResume ? (
+          <button data-live-action="resume" onClick={() => onControl('resume')}>{t('live.resume')}</button>
+        ) : (
+          <button data-live-action="pause" onClick={() => onControl('pause')}>{t('live.pause')}</button>
+        )}
+        {live.phase !== 'takeover' && (
+          <button data-live-action="takeover" aria-keyshortcuts="Escape" onClick={() => onControl('takeover')}>
+            {t('live.takeOver')} <kbd>Esc</kbd>
+          </button>
+        )}
+        <button data-live-action="stop" onClick={() => onControl('stop')}>{t('composer.stop')}</button>
+      </div>
+    </div>
+  );
 }
 
 export type SlashItem =
@@ -166,9 +214,8 @@ export function Composer(props: Props) {
   }
 
   function submit() {
-    const trimmed = text.trim();
-    if ((!trimmed && !props.region) || props.running) return;
-    props.onSend(trimmed, props.region || undefined);
+    if (!canSend) return;
+    props.onSend(text.trim(), props.region || undefined);
     setText('');
     props.onClearRegion?.();
     requestAnimationFrame(() => {
@@ -177,6 +224,7 @@ export function Composer(props: Props) {
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.nativeEvent.isComposing) return;
     if (isSlashMode && combinedItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -203,16 +251,18 @@ export function Composer(props: Props) {
       }
     }
 
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       submit();
     }
   }
 
-  const canSend = !props.running && props.hasModel && (!!text.trim() || !!props.region);
+  const canSend = props.running ? !!text.trim() : props.hasModel && (!!text.trim() || !!props.region);
+  const sendLabel = t(props.running ? 'live.steer' : 'composer.send');
 
   return (
     <div className="composer-container">
+      <LiveControls {...props} />
       {props.region && (
         <div className="composer-region-chip">
           <img
@@ -275,20 +325,21 @@ export function Composer(props: Props) {
       )}
 
       <div className="composer">
-        <button
-          className="region-select-btn"
-          onClick={props.onSelectRegion}
-          disabled={props.running}
-          title={t('composer.selectRegion')}
-        >
-          🎯
-        </button>
+        {!props.running && (
+          <button className="region-select-btn" onClick={props.onSelectRegion} title={t('composer.selectRegion')}>
+            🎯
+          </button>
+        )}
         <textarea
           ref={taRef}
           className="input"
+          title={t('composer.shortcuts')}
+          aria-label={sendLabel}
           value={text}
           placeholder={
-            !props.hasModel
+            props.running
+              ? t('live.placeholder')
+              : !props.hasModel
               ? t('composer.needModel')
               : props.region
               ? t('composer.regionPlaceholder')
@@ -301,15 +352,9 @@ export function Composer(props: Props) {
           onKeyDown={handleKeyDown}
           rows={1}
         />
-        {props.running ? (
-          <button className="send-btn stop" onClick={props.onAbort} title={t('composer.stop')}>
-            ■
-          </button>
-        ) : (
-          <button className="send-btn" onClick={submit} disabled={!canSend} title={t('composer.send')}>
-            ↑
-          </button>
-        )}
+        <button className="send-btn" onClick={submit} disabled={!canSend} title={sendLabel} aria-label={sendLabel}>
+          ↑
+        </button>
       </div>
     </div>
   );

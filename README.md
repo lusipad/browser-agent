@@ -116,6 +116,10 @@ npm run build        # outputs to dist/
 
 ---
 
+## Live control in v0.10
+
+Choose **Auto**, **Step by step**, or **Guide only** above the composer. A blue pointer previews the target. Type an updated instruction and press Enter during a run. Press Escape, click or scroll during a page preview to take over. Resume asks for a new decision. Already dispatched actions cannot be undone.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |

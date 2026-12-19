@@ -299,8 +299,20 @@ export interface RegionSnippet {
 // 面板 <-> 后台 消息协议
 // ============================================================
 
+export type LiveMode = 'auto' | 'confirm' | 'guide';
+export interface LiveState {
+  mode: LiveMode;
+  phase: 'idle' | 'running' | 'preview' | 'paused' | 'takeover' | 'guiding';
+  label?: string;
+  previewId?: string;
+}
+export type LiveCommand = 'pause' | 'takeover' | 'resume' | 'confirm' | 'stop';
+
 export type PanelToBg =
   | { type: 'hello'; windowId: number }
+  | { type: 'live_mode'; mode: LiveMode }
+  | { type: 'live_control'; action: LiveCommand; previewId?: string }
+  | { type: 'steer'; text: string }
   | { type: 'send'; text: string; region?: RegionSnippet }
   | { type: 'continue' }
   | { type: 'abort' }
@@ -326,6 +338,7 @@ export type PanelToBg =
 export type BgToPanel =
   | {
       type: 'snapshot';
+      live: LiveState;
       items: TimelineItem[];
       running: boolean;
       bindingId: string;
@@ -337,6 +350,7 @@ export type BgToPanel =
   | { type: 'item_upsert'; item: TimelineItem }
   | { type: 'text_delta'; id: string; delta: string; reasoningDelta?: string }
   | { type: 'run_state'; running: boolean }
+  | { type: 'live_state'; live: LiveState }
   | { type: 'conversations'; list: ConvMeta[]; activeId: string }
   | { type: 'bindings'; bindings: BindingPick[]; bindingId: string }
   | {

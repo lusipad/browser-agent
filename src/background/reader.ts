@@ -407,6 +407,120 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
       } catch {}
     }
 
+    // 只在当前隔离世界保存控件和监听器。接管时先使本页待执行操作失效，再通知后台。
+    function showLive(): { ok: boolean } {
+      const { runId, previewId, point, phase, mode, lang, label } = payload;
+      if (!runId || g.__baInterrupted === runId) return { ok: false };
+      g.__baLive?.close();
+      const host = topDoc.createElement('div');
+      host.id = '__ba_live_controls';
+      host.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;pointer-events:none!important;';
+      const shadow = host.attachShadow({ mode: 'closed' });
+      const style = topDoc.createElement('style');
+      style.textContent = `
+        #bar{position:absolute;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:5px;
+          max-width:calc(100% - 24px);box-sizing:border-box;padding:7px 8px 7px 15px;border-radius:18px;
+          background:#152139;color:#f8fafc;box-shadow:0 5px 18px #0f172a35,0 0 0 1px #ffffff30;
+          font:500 13px/20px "Segoe UI","Microsoft YaHei",sans-serif;white-space:nowrap;pointer-events:auto}
+        #status{display:flex;align-items:center;gap:9px;min-width:0;padding-right:9px}
+        #status:before{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:#66caff;box-shadow:0 0 0 4px #38bdf820}
+        #label{overflow:hidden;text-overflow:ellipsis;max-width:300px}
+        button{appearance:none;font:inherit;flex:none;background:#2b3a54;border:none;color:inherit;
+          border-radius:11px;padding:5px 10px;cursor:pointer;transition:filter .12s}
+        button:hover{filter:brightness(1.25)}
+        button:focus-visible{outline:2px solid #fff;outline-offset:1px}
+        button[data-action=confirm]{background:#2563eb;color:white;font-weight:600}
+        button[data-action=stop]{background:#492d40;color:#ffb9bf}
+        #pointer{position:absolute;width:30px;height:30px;margin:-17px;border-radius:50%;border:2px solid #2563eb;
+          filter:drop-shadow(0 1px 1px white) drop-shadow(0 1px 1px #0f172a52);
+          box-shadow:0 0 0 1px white,0 0 0 6px #2563eb25,inset 0 0 0 1px white;pointer-events:none}
+        #pointer:after{content:"";position:absolute;left:17px;top:17px;width:22px;height:26px;
+          background:#1765f5;clip-path:polygon(0 0,100% 64%,58% 67%,38% 100%);transform:rotate(-8deg)}
+        @media(max-width:530px){
+          #bar{flex-wrap:wrap;justify-content:center;width:max-content;padding:9px 12px}
+          #status{width:100%;justify-content:center;padding:0 0 3px}
+          button{padding:5px 8px}
+        }
+        @media(prefers-reduced-motion:no-preference){
+          #pointer{animation:arrive .22s ease-out}
+          @keyframes arrive{from{opacity:0;transform:translate(12px,18px) scale(1.2)}}
+        }`;
+      const bar = topDoc.createElement('div');
+      bar.id = 'bar';
+      bar.style[point && point.y < 110 ? 'bottom' : 'top'] = '12px';
+      const status = topDoc.createElement('div');
+      status.id = 'status';
+      status.setAttribute('role', 'status');
+      const name = topDoc.createElement('span');
+      name.id = 'label';
+      name.textContent = phase === 'guiding' ? (lang === 'en' ? 'Guide only · ' : '只引导 · ') + label : label;
+      status.append(name);
+      bar.append(status);
+      shadow.append(style, bar);
+      if (point) {
+        const pointer = topDoc.createElement('div');
+        pointer.id = 'pointer';
+        pointer.style.left = point.x + 'px';
+        pointer.style.top = point.y + 'px';
+        pointer.style.scale = `${point.x > topWin.innerWidth - 32 ? -1 : 1} ${point.y > topWin.innerHeight - 32 ? -1 : 1}`;
+        shadow.append(pointer);
+      }
+
+      const listeners = new AbortController();
+      function close() {
+        listeners.abort();
+        host.remove();
+        delete g.__baLive;
+      }
+      function control(action: string) {
+        if (action !== 'confirm') {
+          g.__baInterrupted = runId;
+          close();
+        }
+        chrome.runtime.sendMessage({ type: 'live_control', action, runId, previewId }).catch(() => {});
+      }
+      function button(action: string, zh: string, en: string) {
+        const b = topDoc.createElement('button');
+        b.type = 'button';
+        b.dataset.action = action;
+        b.textContent = lang === 'en' ? en : zh;
+        const activate = (event: MouseEvent) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.isTrusted || listeners.signal.aborted) return;
+          b.disabled = true;
+          control(action);
+        };
+        // 按住暂停键时也不能让倒计时继续。确认必须等到完整点击。
+        if (action !== 'confirm') b.onpointerdown = e => { if (e.button === 0) activate(e); };
+        b.onclick = activate;
+        bar.append(b);
+      }
+      if (mode === 'confirm' && phase === 'preview') button('confirm', '确认', 'Confirm');
+      button('pause', '暂停', 'Pause');
+      button('takeover', '接管 Esc', 'Take over Esc');
+      button('stop', '停止', 'Stop');
+
+      function onInput(e: Event) {
+        if (!e.isTrusted) return;
+        const key = (e as KeyboardEvent).key;
+        if (key !== 'Escape' && (e.target === host || key === 'Tab' || key === 'Shift')) return;
+        control('takeover');
+      }
+      function listen(win: Window) {
+        for (const type of ['pointerdown', 'keydown', 'wheel']) {
+          win.addEventListener(type, onInput, { capture: true, passive: true, signal: listeners.signal });
+        }
+        for (let i = 0; i < win.frames.length; i++) {
+          try { listen(win.frames[i]); } catch { /* 跨域 iframe 不可注入 */ }
+        }
+      }
+      listen(topWin);
+      topDoc.documentElement.append(host);
+      g.__baLive = { runId, close, host };
+      return { ok: true };
+    }
+
     async function pageSettle(timeoutMs = 1500, quietMs = 150): Promise<{ settled: boolean; durationMs: number }> {
       const start = Date.now();
       return new Promise((resolve) => {
@@ -808,6 +922,10 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
           options?.some((o, i) => o.value !== target.options[i].value || o.label !== target.options[i].label)) return false;
       const center = centerOf(topRect(el));
       if (center.x !== target.cx || center.y !== target.cy) return false;
+      return centerVisible(el);
+    }
+
+    function centerVisible(el: Element): boolean {
       let node: Element | null = el;
       const rect = el.getBoundingClientRect();
       let x = rect.left + rect.width / 2;
@@ -828,6 +946,37 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
         }
       }
       return true;
+    }
+
+    // 预览和派发前均按原节点核对，避免同名控件自愈后改变落点。
+    function liveTarget(): any {
+      const { url, iw, ih, scrollY } = pageMeta();
+      const meta = { url, iw, ih, scrollY, scrollX: topWin.scrollX, timeOrigin: performance.timeOrigin };
+      const invalid = { valid: false, meta };
+      const { ref, selector, point } = payload ?? {};
+      let el: Element | null | undefined;
+      if (ref != null) el = reg.map.get(String(ref));
+      else if (selector != null) {
+        try { el = topDoc.querySelector(selector); } catch { return invalid; }
+      } else if (point) {
+        const { x, y } = point;
+        if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= iw || y >= ih) return invalid;
+        el = topDoc.elementFromPoint(x, y);
+        while (el?.shadowRoot) {
+          const child = el.shadowRoot.elementFromPoint(x, y);
+          if (!child || child === el) break;
+          el = child;
+        }
+      } else return { valid: true, meta };
+      if (!el || !isVisible(el) || el.matches(':disabled,[aria-disabled="true"],#__ba_live_controls')) return invalid;
+      const byElement = ref != null || selector != null;
+      if (byElement && !centerVisible(el)) return invalid;
+      const sensitive = sensitiveField(el);
+      const label = sensitive ? '' : cleanText(accName(el), 48);
+      // 仅用于本地前后比对，不发给模型或显示在控制条上。
+      const field = !sensitive && el.matches('input,select,textarea')
+        ? [(el as HTMLInputElement).value, (el as HTMLInputElement).checked, selectOptions(el)] : undefined;
+      return { valid: true, meta, point: byElement ? centerOf(topRect(el)) : point, ref: refFor(el), label, field };
     }
 
     // 轻量存在性探测（供 wait_for 轮询，避免每次全量 gather）
@@ -1349,6 +1498,28 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
         return collect();
       case 'decision_guard':
         return decisionGuard();
+      case 'live_target':
+        return liveTarget();
+      case 'live_show':
+        return showLive();
+      case 'live_hide': {
+        const live = g.__baLive;
+        if (!live || live.runId !== payload?.runId) return { ok: false };
+        const ok = live.host.isConnected;
+        live.close();
+        if (payload.repaint) {
+          // 等待移除虚拟指针后的帧提交，避免 CDP 读到上一帧的标注。
+          const painted = await new Promise<boolean>(resolve => {
+            const timer = setTimeout(() => resolve(false), 500);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              clearTimeout(timer);
+              resolve(true);
+            }));
+          });
+          if (!painted) return { ok: false };
+        }
+        return { ok };
+      }
       case 'probe':
         return probe(payload?.query, payload?.text, payload?.selector);
       case 'find':

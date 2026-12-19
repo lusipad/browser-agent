@@ -148,3 +148,97 @@ test('等待决策时用户已修改输入内容，不覆盖新值', async () =>
   await page.fill('input', '新值');
   assert.equal(await call('decision_guard', { meta, target: elements[0] }), false);
 });
+
+const preview = { phase: 'preview', mode: 'confirm', previewId: 'one', point: { x: 72, y: 35 }, label: '点击导出', lang: 'zh' };
+test('逐步确认期间脚本修改表单或替换选项时，预览必须失效', async () => {
+  await page.setContent('<input value="A"><select><option value="a">一</option><option value="b">二</option></select>');
+  const input = await call('live_target', { selector: 'input' });
+  const select = await call('live_target', { selector: 'select' });
+  await page.evaluate(() => {
+    document.querySelector('input').value = 'B';
+    document.querySelectorAll('option')[1].value = 'c';
+  });
+  assert.notDeepEqual(await call('live_target', { selector: 'input' }), input);
+  assert.notDeepEqual(await call('live_target', { selector: 'select' }), select);
+});
+
+test('实时预览识别原节点和视觉目标，拒绝被遮挡、被替换、越界的目标', async () => {
+  await page.setContent('<button>导出</button><input type="password" value="private">');
+  const button = await call('live_target', { selector: 'button' });
+  assert.ok(button.valid && button.meta.timeOrigin && button.point);
+  assert.equal(button.label, '导出');
+  assert.equal((await call('live_target', { point: button.point })).ref, button.ref);
+  assert.equal((await call('live_target', { point: { x: -1, y: 90 } })).valid, false);
+  assert.doesNotMatch(JSON.stringify(await call('live_target', { selector: 'input' })), /private/);
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0"></div>'));
+  assert.equal((await call('live_target', { ref: button.ref })).valid, false);
+  await page.setContent('<button>导出</button>');
+  assert.equal((await call('live_target', { ref: button.ref })).valid, false);
+  assert.notEqual((await call('live_target', { selector: 'button' })).ref, button.ref);
+});
+
+async function prepareLivePage() {
+  await page.setContent('<button style="width:128px;height:54px" onclick="this.textContent=\'完成\'">导出</button>');
+  await page.evaluate(() => {
+    window.sent = [];
+    window.chrome ??= {};
+    window.chrome.runtime = { sendMessage: async msg => window.sent.push(msg) };
+  });
+}
+
+test('虚拟指针不阻挡网页，也不把控制栏混入候选与正文', async () => {
+  await prepareLivePage();
+  const before = await call('collect', { forDecision: true });
+  assert.deepEqual(await call('live_show', { ...preview, runId: 'pre' }), { ok: true });
+  assert.deepEqual(await call('collect', { forDecision: true }), before);
+  assert.equal(await page.evaluate(() => document.elementFromPoint(72, 35).textContent), '导出');
+  await page.mouse.move(72, 35);
+  await page.evaluate(() => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  });
+  assert.deepEqual(await call('live_hide', { runId: 'stale' }), { ok: false });
+  assert.equal(await page.locator('#__ba_live_controls').count(), 1);
+  assert.deepEqual(await call('live_hide', { runId: 'pre' }), { ok: true });
+  await page.mouse.click(72, 35);
+  assert.equal(await page.locator('button').textContent(), '完成');
+  assert.deepEqual(await page.evaluate(() => window.sent), []);
+});
+
+test('真人按键、点击或滚轮立即接管，原操作不可恢复派发', async () => {
+  const events = [
+    () => page.keyboard.press('Escape'),
+    () => page.keyboard.press('a'),
+    () => page.mouse.click(72, 35),
+    () => page.mouse.wheel(0, 100),
+  ];
+  for (const [i, trigger] of events.entries()) {
+    await prepareLivePage();
+    const runId = 'manual-' + i;
+    await call('live_show', { ...preview, runId });
+    await trigger();
+    await page.waitForFunction(() => window.sent.length > 0, null, { timeout: 1000 });
+    assert.deepEqual(await page.evaluate(() => window.sent), [
+      { type: 'live_control', action: 'takeover', runId, previewId: preview.previewId },
+    ]);
+    assert.equal(await page.locator('#__ba_live_controls').count(), 0);
+    assert.deepEqual(await call('live_hide', { runId }), { ok: false });
+    assert.deepEqual(await call('live_show', { ...preview, runId }), { ok: false });
+  }
+});
+
+test('页内键盘操作确认、暂停、接管和停止，只引导时没有确认键', async () => {
+  for (const [action, steps] of [['confirm', 1], ['pause', 1], ['takeover', 2], ['stop', 3]]) {
+    await prepareLivePage();
+    const runId = 'control-' + action;
+    const guide = action !== 'confirm';
+    await call('live_show', { ...preview, runId, ...(guide ? { mode: 'guide', phase: 'guiding' } : {}) });
+    await page.locator('button').focus();
+    for (let i = 0; i < steps; i++) await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await page.evaluate(() => window.sent), [
+      { type: 'live_control', action, runId, previewId: preview.previewId },
+    ]);
+    assert.equal((await call('live_hide', { runId })).ok, action === 'confirm');
+  }
+});

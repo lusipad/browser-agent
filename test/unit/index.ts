@@ -22,6 +22,8 @@ import './region.test';
 import './system1.test';
 import './outcome.test';
 import './fast-path.test';
+import './live-control.test';
+import './dispatch-cancel.test';
 import './agent-retry.test';
 import './phase1_enhancements.test';
 import './phase3_enhancements.test';

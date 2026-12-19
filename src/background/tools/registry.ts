@@ -2,11 +2,12 @@
 import type { ToolSpec } from '../../providers';
 import type { ImageBlock, TextBlock, ToolOutput, ToolUseBlock } from '../../shared/types';
 import { errText, truncate } from '../../shared/util';
-import { getOpenDialog } from '../cdp';
+import { resolveLang } from '../../shared/i18n';
+import { getOpenDialog, prepareInputViewport } from '../cdp';
 import { runInPage } from '../inject';
 import type { RawMark } from '../marks';
 import { ensureSiteAllowed } from '../permissions';
-import { captureScreenshot } from '../screenshot';
+import { captureScreenshot, imageToCss } from '../screenshot';
 import type { Session } from '../session';
 import { activeTabIn, addToAgentGroup, getTab } from '../tabs';
 
@@ -34,7 +35,38 @@ export function toolSpecs(): ToolSpec[] {
   return defs.map((d) => ({ name: d.name, description: d.description, schema: d.schema }));
 }
 
-export async function executeToolUse(session: Session, tu: ToolUseBlock): Promise<ToolOutput> {
+// 未知的新工具也要经过执行预览。只引导模式可读取页面，但写操作只能展示给用户。
+const reads = new Set(['tabs_context', 'screenshot', 'read_page', 'extract_data', 'find', 'get_page_text',
+  'wait_for', 'highlight_element', 'read_console_messages', 'read_network_requests']);
+const labels: Record<string, [string, string]> = {
+  left_click: ['点击', 'Click'], double_click: ['双击', 'Double click'], triple_click: ['三击', 'Triple click'],
+  right_click: ['右键点击', 'Right click'], hover: ['悬停', 'Hover'], drag: ['拖动', 'Drag'],
+  type: ['输入', 'Type'], key: ['按键', 'Press key'], form_input: ['填写', 'Fill in'],
+  scroll: ['滚动', 'Scroll'], scroll_to_ref: ['滚动至', 'Scroll to'], file_upload: ['上传文件', 'Upload file'],
+  navigate: ['导航', 'Navigate'], tabs_create: ['打开标签页', 'Open tab'], tabs_close: ['关闭标签页', 'Close tab'],
+  resize_window: ['调整窗口', 'Resize window'], javascript_tool: ['执行脚本', 'Run script'],
+  handle_dialog: ['处理对话框', 'Handle dialog'], gif_creator: ['保存动图', 'Save GIF'],
+};
+
+async function previewTool(session: Session, name: string, input: Record<string, any>, tabId: number, url?: string) {
+  if (reads.has(name) || (name === 'computer' && ['wait', 'screenshot'].includes(input.action)) ||
+      (name === 'handle_dialog' && input.action === 'status') ||
+      (name === 'request_human_intervention' && session.live.state.mode !== 'guide')) return;
+  const action = name === 'computer' ? input.action : name;
+  if (name === 'computer' && session.live.state.mode !== 'guide' && session.controller) {
+    await prepareInputViewport(tabId, session.controller.signal);
+  }
+  let label = labels[action]?.[resolveLang(session.cfg.uiLang) === 'zh' ? 0 : 1] || name;
+  if (input.url && (name === 'navigate' || name === 'tabs_create')) {
+    try { label += ' · ' + new URL(input.url).hostname; } catch { /* 工具自身负责 URL 解析 */ }
+  }
+  const c = input.coordinate ?? input.start;
+  const point = Array.isArray(c) ? imageToCss(tabId, Number(c[0]), Number(c[1])) : undefined;
+  await session.live.preview(tabId >= 0 && /^https?:/.test(url ?? '') ? tabId : null, label,
+    { ref: input.ref, point });
+}
+
+export async function executeToolUse(session: Session, tu: ToolUseBlock, verifyFrame?: () => Promise<boolean>): Promise<ToolOutput> {
   const def = defs.find((d) => d.name === tu.name);
   if (!def) {
     return { content: [{ type: 'text', text: `Unknown tool: ${tu.name}` }], isError: true };
@@ -42,17 +74,31 @@ export async function executeToolUse(session: Session, tu: ToolUseBlock): Promis
   const input = (tu.input && typeof tu.input === 'object' ? tu.input : {}) as Record<string, any>;
   try {
     let tabId = -1;
+    let tab: chrome.tabs.Tab | undefined;
+    session.controller?.signal.throwIfAborted();
     if (def.needsTab) {
       tabId = await resolveTab(session, input.tab_id);
-      const tab = await getTab(tabId);
+      tab = await getTab(tabId);
       await ensureSiteAllowed(session, tab.url || tab.pendingUrl, session.t('bg.purposeExec', [tu.name]));
+    }
+    if (session.live?.active) await previewTool(session, tu.name, input, tabId, tab?.url);
+    session.controller?.signal.throwIfAborted();
+    if (tab && session.live?.state.mode !== 'guide') {
       // 透明标识：凡 agent 操作过的（已授权）标签，都归入 Agent 标签组，每标签仅一次
       if (!session.groupedTabs.has(tabId) && /^https?:/.test(tab.url ?? '')) {
         session.groupedTabs.add(tabId);
         await addToAgentGroup(tab.windowId, tabId);
       }
     }
-    const out = await def.run({ session, tabId }, input);
+    session.controller?.signal.throwIfAborted();
+    if (verifyFrame && !await verifyFrame().catch(() => false)) {
+      if (session.live.active) session.live.control('pause');
+      throw new Error('The screenshot changed. Observe the page again before clicking.');
+    }
+    session.controller?.signal.throwIfAborted();
+    const run = () => def.run({ session, tabId }, input);
+    const waiting = tu.name === 'wait_for' || (tu.name === 'computer' && input.action === 'wait');
+    const out = waiting && session.live?.active ? await session.live.thinking(run) : await run();
     if (tabId > 0 && tu.name !== 'handle_dialog') {
       const openDialog = getOpenDialog(tabId);
       if (openDialog) {

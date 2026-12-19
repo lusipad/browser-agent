@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { detectLang, makeT, resolveLang, type Lang } from '../shared/i18n';
 import { I18nProvider } from '../shared/i18nReact';
 import { DEFAULT_SYSTEM1_CONFIG, SYSTEM1_PRESETS, loadConfig, onConfigChange, saveConfig } from '../shared/settings';
-import type { AppConfig, BgToPanel, ConvMeta, BindingPick, RegionSnippet, TimelineItem } from '../shared/types';
+import type { AppConfig, BgToPanel, ConvMeta, BindingPick, LiveState, RegionSnippet, TimelineItem } from '../shared/types';
 import { BgPort } from './port';
 import { Timeline } from './components/Timeline';
 import { Composer } from './components/Composer';
@@ -17,7 +17,9 @@ export function App() {
   const [lang, setLang] = useState<Lang>(detectLang());
   const t = useMemo(() => makeT(lang), [lang]);
   const [items, setItems] = useState<TimelineItem[]>([]);
-  const [running, setRunning] = useState(false);
+  const [executing, setRunning] = useState(false);
+  const [live, setLive] = useState<LiveState>({ mode: 'auto', phase: 'idle' });
+  const running = executing || live.phase !== 'idle';
   const [bindings, setBindings] = useState<BindingPick[]>([]);
   const [bindingId, setBindingId] = useState('');
   const [visionOverride, setVisionOverride] = useState<boolean | null>(null);
@@ -75,6 +77,7 @@ export function App() {
         case 'snapshot':
           setItems(msg.items);
           setRunning(msg.running);
+          setLive(msg.live);
           setBindings(msg.bindings);
           setBindingId(msg.bindingId);
           setVisionOverride(msg.visionOverride);
@@ -115,6 +118,9 @@ export function App() {
           break;
         case 'run_state':
           setRunning(msg.running);
+          break;
+        case 'live_state':
+          setLive(msg.live);
           break;
         case 'bindings':
           setBindings(msg.bindings);
@@ -163,6 +169,17 @@ export function App() {
     return off;
   }, [port]);
 
+  useEffect(() => {
+    if (!running || live.phase === 'takeover') return;
+    function takeOver(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || e.isComposing || e.repeat || e.defaultPrevented) return;
+      e.preventDefault();
+      port.post({ type: 'live_control', action: 'takeover' });
+    }
+    window.addEventListener('keydown', takeOver);
+    return () => window.removeEventListener('keydown', takeOver);
+  }, [port, running, live.phase]);
+
   // 自动滚到底（除非用户手动上滚）
   useEffect(() => {
     const el = scrollRef.current;
@@ -203,7 +220,7 @@ export function App() {
           setSkillDrawerOpen((o) => !o);
         }}
         onOptions={() => port.post({ type: 'open_options' })}
-        onDetach={() => port.post({ type: 'detach' })}
+        onDetach={() => port.post(running ? { type: 'live_control', action: 'takeover' } : { type: 'detach' })}
         running={running}
       />
       {historyOpen && (
@@ -255,14 +272,19 @@ export function App() {
           running={running}
           onApprove={(id, decision) => port.post({ type: 'approval', id, decision })}
           onResolveIntervention={(id) => port.post({ type: 'resolve_human_intervention', id })}
-          onAbort={() => port.post({ type: 'abort' })}
+          onAbort={() => port.post({ type: 'live_control', action: 'stop' })}
           onContinue={() => port.post({ type: 'continue' })}
-          onSelectExample={(text) => port.post({ type: 'send', text })}
+          onSelectExample={(text) => port.post({ type: running ? 'steer' : 'send', text })}
           onSaveSkill={() => port.post({ type: 'save_skill' })}
         />
       </div>
       <Composer
         running={running}
+        live={live}
+        onMode={(mode) => port.post({ type: 'live_mode', mode })}
+        onControl={(action) => port.post(action === 'confirm'
+          ? { type: 'live_control', action, previewId: live.previewId }
+          : { type: 'live_control', action })}
         region={selectedRegion}
         skills={skills}
         draftText={draftText}
@@ -276,9 +298,8 @@ export function App() {
         }}
         onToggleSkills={() => setSkillDrawerOpen((v) => !v)}
         onToggleHistory={() => setHistoryOpen((v) => !v)}
-        onSend={(text, region) => port.post({ type: 'send', text, region })}
-        onAbort={() => port.post({ type: 'abort' })}
-        hasModel={!!bindingId}
+        onSend={(text, region) => port.post(running ? { type: 'steer', text } : { type: 'send', text, region })}
+        hasModel={!!bindingId || system1Enabled}
       />
     </div>
     </I18nProvider>

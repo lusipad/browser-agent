@@ -50,16 +50,20 @@ export const browserTools: ToolDef[] = [
     },
     needsTab: false,
     async run(ctx, input) {
+      const signal = ctx.session.controller?.signal;
       const url = input.url ? normalizeUrl(input.url) : 'about:blank';
       if (url !== 'about:blank') {
         await ensureSiteAllowed(ctx.session, url, ctx.session.t('bg.purposeOpen', [url.slice(0, 120)]));
       }
+      signal?.throwIfAborted();
       const tab = await chrome.tabs.create({ url, windowId: ctx.session.windowId, active: true });
+      signal?.throwIfAborted();
       if (tab.id == null) throw new Error('Failed to create tab');
       await addToAgentGroup(tab.windowId, tab.id);
+      signal?.throwIfAborted();
       ctx.session.groupedTabs.add(tab.id);
       ctx.session.currentTabId = tab.id;
-      if (url !== 'about:blank') await waitForLoad(tab.id);
+      if (url !== 'about:blank') await waitForLoad(tab.id, undefined, signal);
       const fresh = await getTab(tab.id);
       return {
         content: [
@@ -83,6 +87,7 @@ export const browserTools: ToolDef[] = [
     async run(ctx, input) {
       const id = Number(input.tab_id);
       await getTab(id);
+      ctx.session.controller?.signal.throwIfAborted();
       await chrome.tabs.remove(id);
       ctx.session.groupedTabs.delete(id);
       if (ctx.session.currentTabId === id) ctx.session.currentTabId = null;
@@ -103,11 +108,14 @@ export const browserTools: ToolDef[] = [
     },
     needsTab: true,
     async run(ctx, input) {
+      const signal = ctx.session.controller?.signal;
+      signal?.throwIfAborted();
       const action = String(input.action ?? 'url');
       if (action === 'url') {
         if (!input.url) throw new Error('navigate: "url" is required (or set action to back/forward/reload)');
         const url = normalizeUrl(String(input.url));
         await ensureSiteAllowed(ctx.session, url, ctx.session.t('bg.purposeNavigate', [url.slice(0, 120)]));
+        signal?.throwIfAborted();
         await chrome.tabs.update(ctx.tabId, { url });
       } else if (action === 'back') {
         await chrome.tabs.goBack(ctx.tabId).catch(() => {
@@ -122,9 +130,11 @@ export const browserTools: ToolDef[] = [
       } else {
         throw new Error(`navigate: unknown action "${action}"`);
       }
+      signal?.throwIfAborted();
       ctx.session.currentTabId = ctx.tabId;
-      await waitForLoad(ctx.tabId);
+      await waitForLoad(ctx.tabId, undefined, signal);
       const tab = await getTab(ctx.tabId);
+      signal?.throwIfAborted();
       return withAutoShot(ctx.session, ctx.tabId, `Now at: "${tab.title ?? ''}" — ${tab.url ?? ''} (tab ${ctx.tabId})`);
     },
   },
@@ -143,6 +153,7 @@ export const browserTools: ToolDef[] = [
     async run(ctx, input) {
       const width = Math.min(3840, Math.max(320, Number(input.width)));
       const height = Math.min(2160, Math.max(240, Number(input.height)));
+      ctx.session.controller?.signal.throwIfAborted();
       await chrome.windows.update(ctx.session.windowId, { width, height, state: 'normal' });
       return { content: [{ type: 'text', text: `Window resized to ${width}x${height}.` }] };
     },
@@ -194,7 +205,9 @@ export const browserTools: ToolDef[] = [
       }
       const accept = action === 'accept';
       const promptText = input.prompt_text ? String(input.prompt_text) : undefined;
-      await handleDialog(ctx.tabId, accept, promptText);
+      const signal = ctx.session.controller?.signal;
+      await handleDialog(ctx.tabId, accept, promptText, signal);
+      signal?.throwIfAborted();
       return withAutoShot(
         ctx.session,
         ctx.tabId,

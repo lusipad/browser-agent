@@ -48,7 +48,7 @@ const sessions = new Map<number, Session>();
 async function sessionFor(windowId: number): Promise<Session> {
   let s = sessions.get(windowId);
   if (!s) {
-    s = await Session.restore(windowId, await loadConfig());
+    s = await Session.restore(windowId, await loadConfig(), (s, goal) => panelTurn(s, goal, { restarted: true }));
     sessions.set(windowId, s);
   }
   return s;
@@ -113,6 +113,25 @@ async function archiveCurrent(s: Session): Promise<void> {
   if (s.messages.length) await saveConversation(s.toArchived());
 }
 
+function startTask(s: Session, text: string, options?: Parameters<typeof runTurn>[2]) {
+  const goal = s.activeSkill?.description || text || [...s.timeline].reverse().find(item => item.kind === 'user')?.text || '';
+  void s.live.start(goal, (instruction, restarted) =>
+    restarted ? panelTurn(s, instruction, { restarted }) : panelTurn(s, text, options));
+}
+
+async function panelTurn(s: Session, text: string, options?: Parameters<typeof runTurn>[2]) {
+  try {
+    if (!options?.continuation || s.currentTabId == null) {
+      s.currentTabId = (await pickTargetTab(s.windowId))?.id ?? null;
+    }
+    if (!s.aborted) await runTurn(s, text, options);
+  } finally {
+    s.activeSkill = null;
+    s.activeSkillStepIndex = 0;
+    void pushConversations(s);
+  }
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'panel') return;
   let bound: Session | null = null;
@@ -134,25 +153,33 @@ chrome.runtime.onConnect.addListener((port) => {
             break;
           }
           case 'send': {
-            if (bound && !bound.running && (msg.text.trim() || msg.region)) {
-              const s = bound;
-              void runTurn(s, msg.text.trim(), { region: msg.region }).then(() => pushConversations(s));
+            if (bound && !bound.running && !bound.live.busy && (msg.text.trim() || msg.region)) {
+              startTask(bound, msg.text.trim(), { region: msg.region });
             }
             break;
           }
           case 'continue': {
             // 不追加新用户消息，直接接着已有历史继续执行
             if (bound && !bound.running && bound.messages.some((m) => m.role === 'assistant')) {
-              const s = bound;
-              void runTurn(s, '', { continuation: true }).then(() => pushConversations(s));
+              startTask(bound, '', { continuation: true });
             }
             break;
           }
+          case 'live_mode':
+            bound?.live.setMode(msg.mode);
+            break;
+          case 'live_control':
+            bound?.live.control(msg.action, msg.previewId);
+            break;
+          case 'steer':
+            bound?.live.steer(msg.text);
+            break;
           case 'abort':
-            bound?.abort();
+            if (bound?.live.busy) bound.live.control('stop');
+            else bound?.abort();
             break;
           case 'new_chat': {
-            if (bound && !bound.running) {
+            if (bound && !bound.running && !bound.live.busy) {
               await archiveCurrent(bound);
               bound.reset();
               port.postMessage(bound.snapshot(bindingPicks(bound.cfg)));
@@ -162,7 +189,7 @@ chrome.runtime.onConnect.addListener((port) => {
             break;
           }
           case 'switch_conv': {
-            if (bound && !bound.running && msg.id !== bound.conversationId) {
+            if (bound && !bound.running && !bound.live.busy && msg.id !== bound.conversationId) {
               const conv = await loadConversation(msg.id);
               if (conv) {
                 await archiveCurrent(bound);
@@ -175,7 +202,7 @@ chrome.runtime.onConnect.addListener((port) => {
             break;
           }
           case 'delete_conv': {
-            if (bound) {
+            if (bound && !bound.live.busy) {
               await deleteConversation(msg.id);
               if (msg.id === bound.conversationId && !bound.running) {
                 bound.reset();
@@ -252,7 +279,7 @@ chrome.runtime.onConnect.addListener((port) => {
             break;
           }
           case 'run_skill': {
-            if (bound && !bound.running) {
+            if (bound && !bound.running && !bound.live.busy) {
               const skill = await loadSkill(msg.skillId);
               if (skill) {
                 const activeTab = await activeTabIn(bound.windowId);
@@ -296,6 +323,7 @@ chrome.runtime.onConnect.addListener((port) => {
                 }
 
                 const resolvedSteps = resolveSkillSteps(skill, resolvedVars);
+                if (bound.running || bound.live.busy) break;
                 bound.activeSkill = {
                   name: skill.name,
                   description: skill.description,
@@ -304,12 +332,7 @@ chrome.runtime.onConnect.addListener((port) => {
                 };
                 bound.activeSkillStepIndex = 0;
                 const userTask = bound.t('skill.executing', [skill.name]);
-                const s = bound;
-                void runTurn(s, userTask).then(() => {
-                  s.activeSkill = null;
-                  s.activeSkillStepIndex = 0;
-                  pushConversations(s);
-                });
+                startTask(bound, userTask);
               }
             }
             break;
@@ -421,7 +444,10 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 
   port.onDisconnect.addListener(() => {
-    if (bound && bound.port === port) bound.port = null;
+    if (bound && bound.port === port) {
+      bound.port = null;
+      if (bound.live.active && bound.running) bound.live.control('takeover');
+    }
   });
 });
 
@@ -429,6 +455,10 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 纵深防御：只接受本扩展自身页面的消息（无 externally_connectable，但仍显式校验）
   if (sender.id !== chrome.runtime.id) return undefined;
+  if (msg?.type === 'live_control' && sender.tab?.id != null && sender.frameId === 0) {
+    sessions.get(sender.tab.windowId)?.live.fromPage(sender.tab.id, msg.runId, msg.action, msg.previewId);
+    return undefined;
+  }
   if (msg?.type === 'diagnose') {
     void (async () => {
       const lang = resolveLang((await loadConfig()).uiLang);
@@ -526,6 +556,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 chrome.tabs.onActivated.addListener((activeInfo) => {
   const s = sessions.get(activeInfo.windowId);
+  if (s?.live.showingElsewhere(activeInfo.tabId)) s.live.control('takeover');
   if (s && s.recording) {
     void injectRecorder(activeInfo.tabId);
   }
@@ -554,6 +585,7 @@ onSkillsChange(() => {
 chrome.windows.onRemoved.addListener((windowId) => {
   const s = sessions.get(windowId);
   if (s) {
+    s.live.control('stop');
     s.abort();
     sessions.delete(windowId);
     void archiveCurrent(s); // 关窗前尽力归档

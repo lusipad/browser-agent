@@ -17,6 +17,7 @@ import type { SkillStep } from '../shared/skill';
 import type { GifFrame } from './gif';
 import type { ArchivedConv } from './history';
 import type { ApprovalHost } from './permissions';
+import { LiveControl } from './live';
 
 const MAX_GIF_FRAMES = 30;
 
@@ -28,6 +29,7 @@ export interface ActiveSkill {
 }
 
 export class Session implements ApprovalHost {
+  readonly live = new LiveControl(this);
   readonly windowId: number;
   cfg: AppConfig;
   bindingId: string;
@@ -238,6 +240,7 @@ export class Session implements ApprovalHost {
   snapshot(bindings: BindingPick[]): BgToPanel {
     return {
       type: 'snapshot',
+      live: this.live.state,
       items: this.timeline,
       running: this.running,
       bindingId: this.bindingId,
@@ -309,6 +312,7 @@ export class Session implements ApprovalHost {
   async persist(): Promise<void> {
     if (this.unattended) return;
     const data = {
+      live: this.live.checkpoint(),
       conversationId: this.conversationId,
       messages: this.messages,
       timeline: this.timeline,
@@ -345,12 +349,13 @@ export class Session implements ApprovalHost {
     }
   }
 
-  static async restore(windowId: number, cfg: AppConfig): Promise<Session> {
+  static async restore(windowId: number, cfg: AppConfig, resume?: (session: Session, goal: string) => Promise<void>): Promise<Session> {
     const s = new Session(windowId, cfg);
     try {
       const key = 'session:' + windowId;
       const data = (await chrome.storage.session.get(key))[key] as any;
       if (data) {
+        if (data.live) s.live.restore(data.live, resume);
         s.conversationId = data.conversationId ?? s.conversationId;
         s.messages = data.messages ?? [];
         s.timeline = data.timeline ?? [];

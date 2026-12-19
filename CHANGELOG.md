@@ -4,6 +4,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 0.10.0 — 2026-12-20
+
+- 增加自动操作、逐步确认和只引导。页内虚拟指针预览操作目标，侧栏和页内控制条都支持打断。
+- 运行中可输入新指令。接管与恢复会丢弃旧决定，重新读取当前页面。确认只对当前预览有效。
+- 新增模型延迟返回、目标被替换、真人输入接管和取消中释放按键等回归测试。[操作说明](docs/releases/v0.10.0.md)
+
 ## 0.9.0 — 2026-12-20
 
 - 决策引擎支持 Gemini Decision 2、Jev 1.16 和自托管 Decido-Web 3 Fast，保留现有模型配置。

@@ -25,12 +25,14 @@ export const devtoolsTools: ToolDef[] = [
       }
       const code = String(input.code ?? '');
       if (!code.trim()) throw new Error('javascript_tool: "code" is required');
+      const signal = ctx.session.controller?.signal;
       await confirmSensitive(
         ctx.session,
         'javascript',
         ctx.session.t('bg.confirmJsDesc') + '\n' + truncate(code, 600),
       );
-      const value = await evalInPage(ctx.tabId, `(async () => {\n${code}\n})()`);
+      signal?.throwIfAborted();
+      const value = await evalInPage(ctx.tabId, `(async () => {\n${code}\n})()`, signal);
       let rendered: string;
       try {
         rendered = value === undefined ? 'undefined（提示：需要 return 才有返回值）' : JSON.stringify(value);

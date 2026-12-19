@@ -215,6 +215,7 @@ export class WebBridgeClient {
           const { name, input, windowId } = msg.params || {};
           if (!name) throw new Error('Missing tool name');
           const session = await this.getSession(windowId);
+          if (session.live.busy) throw new Error('A side panel task owns this window. Stop it before using WebBridge.');
           const toolId = uid('t_wb');
           const tu = {
             type: 'tool_use' as const,

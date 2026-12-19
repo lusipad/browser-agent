@@ -1,4 +1,4 @@
-import { sleep } from '../shared/util';
+import { abortableDelay } from '../providers/types';
 import { networkActivity } from './cdp';
 
 export interface TabInfo {
@@ -58,8 +58,9 @@ export async function pickTargetTab(windowId: number | null): Promise<chrome.tab
  */
 export async function waitForNetworkIdle(
   tabId: number,
-  opts: { quietMs?: number; timeoutMs?: number; allow?: number } = {},
+  opts: { quietMs?: number; timeoutMs?: number; allow?: number; signal?: AbortSignal } = {},
 ): Promise<void> {
+  const signal = opts.signal ?? new AbortController().signal;
   const quietMs = opts.quietMs ?? 500;
   const timeoutMs = opts.timeoutMs ?? 8000;
   const allow = opts.allow ?? 0;
@@ -67,36 +68,41 @@ export async function waitForNetworkIdle(
   while (Date.now() - start < timeoutMs) {
     const { inFlight, sinceLastMs } = networkActivity(tabId);
     if (inFlight <= allow && sinceLastMs >= quietMs) return;
-    await sleep(120);
+    await abortableDelay(120, signal);
   }
 }
 
 /** 等待页面加载完成（DOM complete + 网络静默），含 400ms 的“导航是否发生”宽限期 */
-export async function waitForLoad(tabId: number, timeoutMs = 12000): Promise<void> {
-  await sleep(400);
+export async function waitForLoad(tabId: number, timeoutMs = 12000, signal = new AbortController().signal): Promise<void> {
+  await abortableDelay(400, signal);
   let tab: chrome.tabs.Tab;
   try {
     tab = await chrome.tabs.get(tabId);
   } catch {
+    signal.throwIfAborted();
     return;
   }
+  signal.throwIfAborted();
   if (tab.status !== 'complete') {
     await new Promise<void>((resolve) => {
       const timer = setTimeout(done, timeoutMs);
       function done(): void {
         clearTimeout(timer);
+        signal.removeEventListener('abort', done);
         chrome.tabs.onUpdated.removeListener(listener);
         resolve();
       }
       function listener(id: number, info: chrome.tabs.TabChangeInfo): void {
         if (id === tabId && info.status === 'complete') done();
       }
+      signal.addEventListener('abort', done, { once: true });
       chrome.tabs.onUpdated.addListener(listener);
     });
+    signal.throwIfAborted();
   }
   // SPA 常在 load 后才发起数据请求 → 再等网络静默（软性，失败不阻塞）
-  await waitForNetworkIdle(tabId, { quietMs: 500, timeoutMs: 6000, allow: 0 }).catch(() => {});
-  await sleep(200); // 渲染余量
+  await waitForNetworkIdle(tabId, { quietMs: 500, timeoutMs: 6000, allow: 0, signal });
+  await abortableDelay(200, signal); // 渲染余量
 }
 
 /**

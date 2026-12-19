@@ -17,6 +17,7 @@ export async function executeFastAction(
   session: Session,
   decision: System1DecisionResponse,
   elements: System1Element[],
+  verifyFrame?: () => Promise<boolean>,
 ): Promise<FastStepResult> {
   const { action, targetRef, text } = decision;
 
@@ -78,7 +79,7 @@ export async function executeFastAction(
       id: tuId,
       name: 'computer',
       input,
-    });
+    }, verifyFrame);
 
     if (out.isError) {
       const targetDesc = targetRef ? `[${targetRef}]` : `coordinate (${coordinate?.join(', ')})`;

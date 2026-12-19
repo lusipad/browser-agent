@@ -1,6 +1,6 @@
 {
   "name": "browser-agent",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "type": "module",
   "description": "新一代开源 Chrome 侧边栏自主 AI 浏览器智能体：目标驱动、长程规划与物理级操控 (BYOK)",
@@ -11,7 +11,7 @@
     "icons": "node scripts/gen-store-icon.mjs",
     "test": "npm run typecheck && npm run test:unit && npm run test:e2e",
     "test:unit": "node test/run-unit.mjs",
-    "test:e2e": "node --test test/e2e/collector.e2e.mjs test/e2e/extract.e2e.mjs test/e2e/enhancements.e2e.mjs test/e2e/system1.e2e.mjs",
+    "test:e2e": "node --test test/e2e/collector.e2e.mjs test/e2e/extract.e2e.mjs test/e2e/enhancements.e2e.mjs test/e2e/system1.e2e.mjs test/e2e/live-control.e2e.mjs",
     "sync-registry": "node scripts/sync-registry.mjs",
     "bench": "node eval/perception.bench.mjs",
     "bench:e2e": "node eval/agent-e2e.bench.mjs",

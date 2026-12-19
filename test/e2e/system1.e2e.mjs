@@ -63,8 +63,9 @@ before(async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   origin = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launchPersistentContext('', {
-    channel: 'chromium', headless: true, viewport: { width: 1000, height: 800 },
-    args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
+    // 使用窗口真实视口。Playwright 的视口仿真与扩展的 CDP 截图会竞争设备尺寸。
+    channel: 'chromium', headless: true, viewport: null,
+    args: ['--window-size=1100,920', `--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
   });
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker', { timeout: 10000 });
   panel = await browser.newPage();
@@ -110,7 +111,11 @@ for (const [provider, model, fixture = provider] of [
             notes.push(msg.item.text || msg.item.summary);
             if (msg.item.kind === 'error') reject(new Error(notes.join('\n')));
           }
-          if (msg.type === 'run_state' && !msg.running) {
+          if (msg.type === 'live_state' && ['paused', 'takeover'].includes(msg.live.phase)) {
+            port.postMessage({ type: 'live_control', action: 'stop' });
+            reject(new Error(notes.join('\n')));
+          }
+          if (msg.type === 'live_state' && msg.live.phase === 'idle') {
             port.disconnect();
             resolve(notes.join('\n'));
           }
@@ -124,6 +129,13 @@ for (const [provider, model, fixture = provider] of [
     if (provider === 'typesafe') {
       assert.equal(first.body.questions.box.type, 'box');
       assert.match(first.body.assets.page_screenshot.data_base64, /^\/9j\//);
+      const size = await page.evaluate(async data => {
+        const image = new Image();
+        image.src = 'data:image/jpeg;base64,' + data;
+        await image.decode();
+        return [image.width, image.height, Math.round(500 * innerHeight / innerWidth)];
+      }, first.body.assets.page_screenshot.data_base64);
+      assert.deepEqual(size.slice(0, 2), [500, size[2]]);
     } else if (provider === 'google-decision') {
       assert.equal(first.body.input[1].type, 'image');
       assert.match(first.body.input[1].data, /^\/9j\//);
@@ -132,7 +144,7 @@ for (const [provider, model, fixture = provider] of [
       assert.equal(first.body.assets, undefined);
       assert.match(JSON.stringify(first.body.state.elements), fixture === 'select' ? /次日达/ : /确认/);
     }
-    assert.equal(await page.locator('button').first().textContent({ timeout: 1000 }), '已选中', messages);
+    assert.equal(await page.evaluate(() => document.querySelector('button')?.textContent), '已选中', messages);
     assert.equal(requests.length, 2, messages);
     assert.match(validation, /已选中/, messages);
   });

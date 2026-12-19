@@ -1,5 +1,6 @@
 // 页面语义工具：read_page / find / form_input / get_page_text / scroll_to_ref / file_upload / wait_for
-import { b64FromBytes, sleep, truncate } from '../../shared/util';
+import { abortableDelay } from '../../providers/types';
+import { b64FromBytes, truncate } from '../../shared/util';
 import { getAllFramesText, runInPage } from '../inject';
 import { confirmSensitive } from '../permissions';
 import { withAutoShot, type ToolDef } from './registry';
@@ -114,9 +115,12 @@ export const pageTools: ToolDef[] = [
     },
     needsTab: true,
     async run(ctx, input) {
+      const signal = ctx.session.controller?.signal;
       const info = await runInPage(ctx.tabId, 'element_info', { ref: input.ref });
+      signal?.throwIfAborted();
       if (info.isPassword) {
         await confirmSensitive(ctx.session, 'password', ctx.session.t('bg.confirmPasswordDesc', [String(input.value ?? '').length]));
+        signal?.throwIfAborted();
       }
       void runInPage(ctx.tabId, 'highlight', {
         ref: input.ref,
@@ -140,7 +144,9 @@ export const pageTools: ToolDef[] = [
     },
     needsTab: true,
     async run(ctx, input) {
+      ctx.session.controller?.signal.throwIfAborted();
       const r = await runInPage(ctx.tabId, 'scroll_to', { ref: input.ref });
+      ctx.session.controller?.signal.throwIfAborted();
       return withAutoShot(ctx.session, ctx.tabId, String(r?.text ?? 'Scrolled.'));
     },
   },
@@ -162,7 +168,8 @@ export const pageTools: ToolDef[] = [
     },
     needsTab: true,
     async run(ctx, input) {
-      const mode = String(input.mode ?? 'smart_scroll');
+      // 整页滚动由注入脚本独立执行，接管后无法逐步取消。
+      const mode = ctx.session.live?.active ? 'fast' : String(input.mode ?? 'smart_scroll');
       let full = '';
       let notes = '';
 
@@ -246,15 +253,18 @@ export const pageTools: ToolDef[] = [
     needsTab: true,
     async run(ctx, input) {
       const url = String(input.url ?? '');
+      const signal = ctx.session.controller?.signal;
       if (!/^(https?:|data:)/.test(url)) throw new Error('file_upload: url must be http(s) or data:');
       await confirmSensitive(
         ctx.session,
         'upload',
         ctx.session.t('bg.confirmUploadDesc', [String(input.filename ?? url.slice(0, 80))]),
       );
-      const resp = await fetch(url);
+      signal?.throwIfAborted();
+      const resp = await fetch(url, { signal });
       if (!resp.ok) throw new Error(`Failed to fetch file: HTTP ${resp.status}`);
       const buf = new Uint8Array(await resp.arrayBuffer());
+      signal?.throwIfAborted();
       if (buf.length > 8 * 1024 * 1024) throw new Error('file_upload: file exceeds 8MB limit');
       const mime = String(input.mime ?? resp.headers.get('content-type')?.split(';')[0] ?? 'application/octet-stream');
       const name = String(input.filename ?? url.split('/').pop()?.split('?')[0] ?? 'upload.bin');
@@ -298,9 +308,11 @@ export const pageTools: ToolDef[] = [
       if ((condition === 'text' || condition === 'text_gone') && !text) throw new Error(`wait_for "${condition}" requires "text"`);
 
       const timeout = Math.min(30000, Math.max(500, Number(input.timeout_ms ?? 8000)));
+      const signal = ctx.session.controller?.signal ?? new AbortController().signal;
       const start = Date.now();
       let polls = 0;
       while (Date.now() - start < timeout) {
+        signal.throwIfAborted();
         if (ctx.session.aborted) throw new Error('Cancelled by user.');
         let r: { matchCount?: number; textFound?: boolean } | null = null;
         try {
@@ -308,13 +320,14 @@ export const pageTools: ToolDef[] = [
         } catch {
           // 页面可能正处于导航跳转或脚本上下文重置中，允许单次探测失败并在下轮重试
         }
+        signal.throwIfAborted();
         polls++;
         if (r && conditionMet(condition, { matchCount: Number(r.matchCount ?? 0), textFound: !!r.textFound })) {
           const waited = ((Date.now() - start) / 1000).toFixed(1);
           const what = condition.startsWith('text') ? `text "${text}"` : `"${query || selector}"`;
           return withAutoShot(ctx.session, ctx.tabId, `Condition met: ${condition} ${what} after ${waited}s.`);
         }
-        await sleep(400);
+        await abortableDelay(400, signal);
       }
       const what = condition.startsWith('text') ? `text "${text}"` : `"${query || selector}"`;
       return withAutoShot(

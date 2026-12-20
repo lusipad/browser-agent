@@ -71,7 +71,7 @@
 - ⚡ **可复用 SKILL 技能沉淀与跨设备安全云同步**：任务完成后可一键沉淀为可重放的语义化 SKILL；基于 `chrome.storage.sync` 实现 Chrome 账号跨端实时同步，**API Key 默认在本地物理隔离（绝不上云）**，技能变量中的敏感 Token 自动净化。
 - 🧠 **长程任务自主规划与自纠错闭环 (Autonomous Planning & Self-Correction)**：搭载 Planner + Actor + Validator 认知架构，`maxIterations` 执行上限放宽至 **500 步**，面对极长程复杂任务与大规模检索，自主将流程拆解为行动步骤并在每步动作后自校验收。
 - 👁️ **原生系统级物理操控与空间视觉 (Native CDP & Spatial Grounding)**：通过 Chrome 官方 CDP 协议生成真实可信的物理鼠标点击与键盘事件（绕过合成 DOM 事件过滤器）；搭配 Set-of-Marks 视觉编号框，无惧复杂单页应用（SPA）、嵌套 Shadow DOM 与动态 iframe。
-- 🔒 **纯正本地主权与安全防线 (Sovereign BYOK & Zero-Cloud)**：摆脱昂贵的月费 SaaS 绑架与云端隐私顾虑。直接连接 DeepSeek 官方 API、Claude、OpenAI 或本地离线 Ollama / vLLM。数据 100% 留在本机，内置逐站授权与金融黑名单拦截。
+- 🔒 **逐站授权和自选服务** — 可连接云端服务或本机模型。主模型、决策引擎、语音和本地视觉各自决定数据去向，详见[隐私说明](PRIVACY.md)。
 
 ---
 
@@ -115,6 +115,12 @@ npm run build        # 产物输出到 dist/
 > 开发时用 `npm run watch` 监听 `src/`，改完刷新扩展即可。修改 `public/` 需重新 `npm run build`。
 
 ---
+
+## v1.0 网页工具、语音交互与本地视觉
+
+在「设置 → 决策引擎」按需开启 **网页工具（WebMCP）** 和 **本地视觉**。扩展会依次检查录制步骤、网页工具、System 1、本机视觉和主模型。网页工具调用和本机视觉点击都要手动确认。启用本地视觉后，按 `Alt + S` 框选即可在本机读图。
+
+点击侧栏麦克风，选择普通话或英语，再点击「开启麦克风」。可说“暂停”“继续”“接管”“停止”，也可以直接改口。默认的本机 Whisper 要单独启动，浏览器服务可能联网。[配置步骤和实测](docs/releases/v1.0.0.md)
 
 ## v0.11 技能
 

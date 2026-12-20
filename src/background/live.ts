@@ -17,6 +17,8 @@ export class LiveControl {
   state: LiveState = { mode: 'auto', phase: 'idle' };
   private turn?: Turn;
   private goal = '';
+  private canRestoreGoal = true;
+  private pendingGoal?: string;
   private runId = '';
   private overlayTab?: number;
   private restart = false;
@@ -26,12 +28,15 @@ export class LiveControl {
 
   get active() { return !!this.runId; }
   get busy() { return !!this.turn; }
+  // 操作已发出时，暂停、接管和旧请求退出都不能使原任务变回可直接重放。
+  get awaitingResult() { return this.pendingGoal === this.goal; }
+  set awaitingResult(pending: boolean) { this.pendingGoal = pending ? this.goal : undefined; }
   showingElsewhere(tabId: number) { return this.overlayTab != null && this.overlayTab !== tabId; }
 
   checkpoint(): SavedControls {
     const { mode, phase } = this.state;
-    // 录制技能的参数与派发状态只保存在当前运行中，不得把技能描述当作可重放的任务。
-    if (this.session.activeSkill) return { mode };
+    // 框选的本机限制和技能的派发状态都在当前轮次中，后台重启后不能只凭文本重放。
+    if (!this.canRestoreGoal || this.awaitingResult) return { mode };
     return phase === 'paused' || phase === 'takeover' ? { mode, phase, goal: this.goal } : { mode };
   }
 
@@ -44,8 +49,8 @@ export class LiveControl {
     }
   }
 
-  private update(phase: LiveState['phase'], label?: string, previewId?: string) {
-    this.state = { mode: this.state.mode, phase, label, previewId };
+  private update(phase: LiveState['phase'], label?: string, previewId?: string, requiresConfirm?: boolean) {
+    this.state = { mode: this.state.mode, phase, label, previewId, requiresConfirm };
     this.session.emit({ type: 'live_state', live: this.state });
   }
 
@@ -56,9 +61,10 @@ export class LiveControl {
     void this.session.persist();
   }
 
-  async start(goal: string, turn: Turn) {
+  async start(goal: string, turn: Turn, canRestoreGoal = true) {
     if (this.busy || this.session.running) return;
     this.goal = goal;
+    this.canRestoreGoal = canRestoreGoal && !this.session.activeSkill;
     this.turn = turn;
     await this.drive(false);
   }
@@ -87,6 +93,7 @@ export class LiveControl {
 
   private clear() {
     this.turn = undefined;
+    this.pendingGoal = undefined;
     this.goal = '';
     this.update('idle');
   }
@@ -171,12 +178,12 @@ export class LiveControl {
     }
   }
 
-  async preview(tabId: number | null, action: string, target: Target = {}) {
+  async preview(tabId: number | null, action: string, target: Target = {}, requireApproval = false) {
     if (!this.active) return;
     const s = this.session;
     const signal = s.controller!.signal;
     signal.throwIfAborted();
-    const { mode } = this.state;
+    const mode = requireApproval && this.state.mode === 'auto' ? 'confirm' : this.state.mode;
     const phase = mode === 'guide' ? 'guiding' : 'preview';
     const id = uid('preview');
     const inspect = async () => {
@@ -202,7 +209,7 @@ export class LiveControl {
         this.control('pause');
       }
       signal.throwIfAborted();
-      this.update(phase, label, id);
+      this.update(phase, label, id, mode === 'confirm');
       if (mode === 'auto') {
         await abortableDelay(750, signal);
       } else {

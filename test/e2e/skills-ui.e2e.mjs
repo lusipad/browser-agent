@@ -46,7 +46,9 @@ test('SKILL.md 先预览再保存，推荐只打开参数页，导出再导入�
     self.messages = [];
     chrome.runtime.onConnect.addListener(port => port.onMessage.addListener(msg => self.messages.push(msg.type)));
   });
-  const settings = await browser.newPage();
+  // 等待首次安装自动打开的设置页，避免它覆盖带技能参数的导航。
+  const settings = browser.pages()[0];
+  await settings.waitForURL(new URL('/options.html', worker.url()).href, { timeout: 10000 });
   await settings.goto(new URL('/options.html?tab=skills', worker.url()).href);
   const library = () => settings.evaluate(async () => {
     const saved = await chrome.storage.local.get(null);

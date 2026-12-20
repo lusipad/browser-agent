@@ -132,6 +132,17 @@ test('快路径只操作同一页面中仍可点击的原目标', async () => {
   assert.equal(await check(), false);
 });
 
+test('下一次决策采集前移除上一步的动画，不删除页面自身的内容', async () => {
+  await page.setContent('<button>查看订单</button><div id="__ba_visuals_host">页面原文</div>');
+  const { elements } = await call('collect');
+  await call('highlight', { ref: elements[0].ref, label: '旧目标' });
+  await call('pointer_ripple', { x: 42, y: 14 });
+  const state = await call('collect', { forDecision: true });
+  assert.doesNotMatch(state.pageText, /旧目标/);
+  assert.equal(await page.locator('#__ba_visuals_host').count(), 1);
+  assert.equal(await page.locator('#__ba_visuals_host').innerText(), '页面原文');
+});
+
 test('快路径只提供可选下拉项，选项被替换后拒绝旧决定', async () => {
   await page.setContent(`<select aria-label="城市"><option value="">请选择</option>
     <option disabled value="x">停用</option><option value="sh">上海</option></select>`);

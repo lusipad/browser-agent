@@ -4,6 +4,7 @@ import { DEFAULT_SYSTEM1_CONFIG, SYSTEM1_PRESETS } from '../../shared/settings';
 import { useT } from '../../shared/i18nReact';
 import { executeSystem1Decision, type System1DecisionRequest } from '../../system1';
 import { Field, NumberInput, Toggle, type PanelProps } from './common';
+import { LocalVisionSettings } from './LocalVisionSettings';
 
 export function DecisionPanel({ cfg, onChange }: PanelProps) {
   const t = useT();
@@ -89,25 +90,20 @@ export function DecisionPanel({ cfg, onChange }: PanelProps) {
         <p className="lead">{t('opt.system1.lead')}</p>
       </div>
 
-      {/* 🧠 认知科学双核架构图解 */}
-      <div className="card" style={{ background: 'var(--bg-soft, rgba(0,0,0,0.02))', borderColor: 'var(--border)' }}>
-        <h2 style={{ fontSize: '0.95rem', fontWeight: 600, margin: '0 0 10px 0' }}>
-          {t('opt.decision.archTitle')}
-        </h2>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: '0.85rem', lineHeight: 1.6 }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-            <span style={{ color: '#e59900', fontWeight: 600, flexShrink: 0 }}>⚡ System 1:</span>
-            <span>{t('opt.decision.archS1')}</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-            <span style={{ color: 'var(--accent)', fontWeight: 600, flexShrink: 0 }}>🧠 System 2:</span>
-            <span>{t('opt.decision.archS2')}</span>
-          </div>
-        </div>
+      <ol className="execution-order" aria-label={t('opt.decision.archTitle')}>
+        <li>{t('opt.decision.replay')}</li>
+        <li>WebMCP</li>
+        <li>DOM / System 1</li>
+        <li>{t('opt.vision.title')}</li>
+        <li>{t('opt.decision.primary')}</li>
+      </ol>
+
+      <div className="card" data-webmcp="">
+        <Toggle checked={!!cfg.webMcpEnabled} label={t('opt.webMcp.title')} hint={t('opt.webMcp.hint')}
+          onChange={webMcpEnabled => onChange({ ...cfg, webMcpEnabled })} />
       </div>
 
-      {/* 主开关 */}
-      <div className="card">
+      <div className="card" data-system1="">
         <Toggle
           checked={sys1.enabled}
           onChange={(v) => patchSys1({ enabled: v })}
@@ -116,11 +112,13 @@ export function DecisionPanel({ cfg, onChange }: PanelProps) {
         />
       </div>
 
+      <LocalVisionSettings cfg={cfg} onChange={onChange} />
+
       {sys1.enabled && (
         <>
           {/* 提供商预设选择 */}
           <div className="card">
-            <h2 style={{ fontSize: '0.95rem', fontWeight: 600, margin: '0 0 12px 0' }}>{t('opt.system1.provider')}</h2>
+            <h2 style={{ fontSize: '0.95rem', fontWeight: 600, margin: '0 0 12px 0' }}>{t('opt.system1.connection')}</h2>
             <Field label={t('opt.system1.provider')}>
               <select
                 value={sys1.provider}
@@ -219,11 +217,11 @@ export function DecisionPanel({ cfg, onChange }: PanelProps) {
 
           {/* 决策参数微调 */}
           <div className="card">
-            <h2 style={{ fontSize: '0.95rem', fontWeight: 600, margin: '0 0 12px 0' }}>决策阈值与风控参数</h2>
+            <h2 style={{ fontSize: '0.95rem', fontWeight: 600, margin: '0 0 12px 0' }}>{t('opt.decision.guards')}</h2>
             <div className="card-row">
               <Field
                 label={t('opt.system1.minConfidence')}
-                hint="决策引擎判断有把握才执行，低于该置信度自动交还主大模型（默认 0.60）"
+                hint={t('opt.decision.thresholdHint')}
               >
                 <NumberInput
                   value={sys1.minConfidence}
@@ -236,7 +234,7 @@ export function DecisionPanel({ cfg, onChange }: PanelProps) {
               </Field>
               <Field
                 label={t('opt.system1.maxFastSteps')}
-                hint="单次任务中允许连续快决策的最大步数，防止死循环点击（默认 8 步）"
+                hint={t('opt.decision.limitHint')}
               >
                 <NumberInput
                   value={sys1.maxConsecutiveFastSteps}

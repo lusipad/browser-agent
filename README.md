@@ -71,7 +71,7 @@ Break free from rigid single-step commands. The agent navigates the web with hum
 - ⚡ **Reusable SKILL Workflows & Zero-Leak Cloud Sync** — Crystallize completed runs into reusable SKILLs with variable extraction (`{{keyword}}`). Synchronize bindings and workflows in real time across machines via `chrome.storage.sync` while **strictly keeping API keys isolated in local storage (`chrome.storage.local`)**.
 - 🧠 **Autonomous Planning & Self-Correction Loop** — Built on a Planner + Actor + Validator cognitive architecture with planning limits expanded up to **500 iterations**. Decomposes open-ended goals into structured steps and validates page state before declaring victory.
 - 👁️ **Native System-Level Control & Spatial Grounding** — Driven by Chrome DevTools Protocol (CDP) for authentic, trusted mouse and keyboard events (bypassing synthetic DOM event filters). Paired with Set-of-Marks visual tags to effortlessly conquer SPAs, nested Shadow DOMs, and cross-origin iframes.
-- 🔒 **Sovereign Local-First Architecture (Zero-Cloud)** — Liberate yourself from overpriced monthly subscriptions and cloud surveillance. Direct connection to DeepSeek, Claude, OpenAI, or 100% offline Ollama / vLLM. Zero intermediary servers, per-site authorization gating, and prompt-injection defenses.
+- 🔒 **Site permissions and service choice** — Connect to a local or hosted model. The primary model, System 1, speech and local vision have separate data paths. See the [privacy policy](PRIVACY.md).
 
 ---
 
@@ -115,6 +115,12 @@ npm run build        # outputs to dist/
 > Use `npm run watch` during development. Changes to `src/` are rebuilt automatically; changes to `public/` require a full `npm run build`.
 
 ---
+
+## WebMCP, voice control and local vision in v1.0
+
+In **Settings → Decision Engine**, enable WebMCP or local vision as needed. Each step can use recorded actions, page tools, System 1, local vision or the primary model, in that order. Review each page tool call and visual click before it runs. With local vision on, press `Alt + S` to read a selection locally.
+
+Use the sidebar microphone to start or change a task, pause, resume, take over or stop in English or Mandarin. Start the optional Whisper service with `uv run scripts/local-speech.py`, use an installed on-device language pack, or explicitly select the browser service, which may send audio online. [Setup and verification](docs/releases/v1.0.0.md)
 
 ## Skills in v0.11
 

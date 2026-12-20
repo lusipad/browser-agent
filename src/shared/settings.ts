@@ -1,4 +1,4 @@
-import type { AppConfig, ModelBinding, ModelConfig, System1Config } from './types';
+import type { AppConfig, LocalVisionConfig, ModelBinding, ModelConfig, System1Config } from './types';
 import {
   extractLocalSecrets,
   loadLocalSecrets,
@@ -24,6 +24,12 @@ export const DEFAULT_SYSTEM1_CONFIG: System1Config = {
   minConfidence: 0.6,
   maxConsecutiveFastSteps: 8,
   visionEnabled: false,
+};
+
+export const DEFAULT_LOCAL_VISION_CONFIG: LocalVisionConfig = {
+  enabled: false,
+  baseUrl: 'http://127.0.0.1:18181/v1',
+  model: 'qwen3-vl:2b',
 };
 
 export const DEFAULT_CONFIG: AppConfig = {
@@ -88,6 +94,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     enableJavascriptTool: false,
   },
   system1: DEFAULT_SYSTEM1_CONFIG,
+  webMcpEnabled: false,
+  localVision: DEFAULT_LOCAL_VISION_CONFIG,
   webbridge: {
     enabled: false,
     url: 'ws://127.0.0.1:10086/ws',
@@ -190,6 +198,12 @@ export function mergeConfig(raw: unknown): AppConfig {
     defaultBindingId,
     safety: { ...DEFAULT_CONFIG.safety, ...(r.safety ?? {}) },
     advanced: { ...DEFAULT_CONFIG.advanced, ...(r.advanced ?? {}) },
+    webMcpEnabled: r.webMcpEnabled === true,
+    localVision: {
+      ...DEFAULT_LOCAL_VISION_CONFIG,
+      ...r.localVision,
+      enabled: r.localVision?.enabled === true,
+    },
     system1: {
       ...DEFAULT_SYSTEM1_CONFIG,
       ...SYSTEM1_PRESETS[r.system1?.provider ?? 'typesafe'],

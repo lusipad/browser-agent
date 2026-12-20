@@ -18,6 +18,8 @@ export function App() {
   const t = useMemo(() => makeT(lang), [lang]);
   const [items, setItems] = useState<TimelineItem[]>([]);
   const [executing, setRunning] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [localVision, setLocalVision] = useState(false);
   const [live, setLive] = useState<LiveState>({ mode: 'auto', phase: 'idle' });
   const running = executing || live.phase !== 'idle';
   const [bindings, setBindings] = useState<BindingPick[]>([]);
@@ -51,6 +53,7 @@ export function App() {
   useEffect(() => {
     function update(c: AppConfig) {
       setLang(resolveLang(c.uiLang));
+      setLocalVision(!!c.localVision?.enabled);
       const s = c.system1 ?? DEFAULT_SYSTEM1_CONFIG;
       setSystem1Enabled(s.enabled);
       setSystem1Model(s.model || SYSTEM1_PRESETS[s.provider].model || s.provider);
@@ -75,6 +78,7 @@ export function App() {
     const off = port.onMessage((msg: BgToPanel) => {
       switch (msg.type) {
         case 'snapshot':
+          setConnected(true);
           setItems(msg.items);
           setRunning(msg.running);
           setLive(msg.live);
@@ -165,7 +169,7 @@ export function App() {
 
       }
     });
-    void port.connect();
+    void port.connect(() => setConnected(false));
     return off;
   }, [port]);
 
@@ -299,7 +303,10 @@ export function App() {
         onToggleSkills={() => setSkillDrawerOpen((v) => !v)}
         onToggleHistory={() => setHistoryOpen((v) => !v)}
         onSend={(text, region) => port.post(running ? { type: 'steer', text } : { type: 'send', text, region })}
-        hasModel={!!bindingId || system1Enabled}
+        hasModel={!!bindingId || system1Enabled || localVision}
+        voiceLang={connected && !recording && !historyOpen && !skillDrawerOpen && !selectedRegion ? lang : undefined}
+        awaitingUser={items.some(item => (item.kind === 'approval' && !item.decision) ||
+          (item.kind === 'human_intervention' && item.status === 'waiting'))}
       />
     </div>
     </I18nProvider>

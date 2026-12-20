@@ -7,8 +7,10 @@ export class BgPort {
   private port: chrome.runtime.Port | null = null;
   private listeners = new Set<Listener>();
   private windowId: number | null = null;
+  private onDisconnect?: () => void;
 
-  async connect(): Promise<void> {
+  async connect(onDisconnect?: () => void): Promise<void> {
+    this.onDisconnect = onDisconnect;
     const win = await chrome.windows.getCurrent();
     this.windowId = win.id ?? chrome.windows.WINDOW_ID_CURRENT;
     this.open();
@@ -21,11 +23,9 @@ export class BgPort {
     });
     this.port.onDisconnect.addListener(() => {
       this.port = null;
+      this.onDisconnect?.();
       // SW 空闲回收后重连，并请求快照恢复
-      setTimeout(() => {
-        this.open();
-        this.hello();
-      }, 400);
+      setTimeout(() => this.open(), 400);
     });
     this.hello();
   }

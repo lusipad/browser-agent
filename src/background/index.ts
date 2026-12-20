@@ -17,6 +17,7 @@ import { resolveSkillCheck, resolveSkillSteps } from '../shared/skill';
 import { Session } from './session';
 import { defaultEnabledBindingId, isBindingEnabled } from '../shared/models';
 import { activeTabIn, pickTargetTab, ungroupAgentTabs } from './tabs';
+import { ensureSiteAllowed } from './permissions';
 import { browserTools } from './tools/browser';
 import { computerTool } from './tools/computer';
 import { devtoolsTools } from './tools/devtools';
@@ -114,7 +115,8 @@ async function archiveCurrent(s: Session): Promise<void> {
 }
 
 function startTask(s: Session, text: string, options?: Parameters<typeof runTurn>[2]) {
-  const goal = s.activeSkill?.description || text || [...s.timeline].reverse().find(item => item.kind === 'user')?.text || '';
+  const goal = s.activeSkill?.description || text || (options?.region ? s.t('bg.localVisionRead')
+    : [...s.timeline].reverse().find(item => item.kind === 'user')?.text || '');
   let skill = s.activeSkill;
   let verified = 0;
   void s.live.start(goal, async (instruction, restarted) => {
@@ -122,14 +124,14 @@ function startTask(s: Session, text: string, options?: Parameters<typeof runTurn
     s.activeSkill = skill;
     s.activeSkillStepIndex = verified;
     try {
-      if (restarted) await panelTurn(s, instruction, { restarted });
+      if (restarted) await panelTurn(s, instruction, { restarted, region: instruction === goal ? options?.region : undefined });
       else await panelTurn(s, text, options);
     } finally {
       verified = skill ? s.activeSkillStepIndex : 0;
       s.activeSkill = null;
       s.activeSkillStepIndex = 0;
     }
-  });
+  }, !options?.region);
 }
 
 async function panelTurn(s: Session, text: string, options?: Parameters<typeof runTurn>[2]) {
@@ -171,7 +173,9 @@ chrome.runtime.onConnect.addListener((port) => {
           }
           case 'continue': {
             // 不追加新用户消息，直接接着已有历史继续执行
-            if (bound && !bound.running && bound.messages.some((m) => m.role === 'assistant')) {
+            const last = bound?.timeline.at(-1);
+            if (bound && !bound.running && last?.kind === 'info' && last.action === 'continue' &&
+                bound.messages.some((m) => m.role === 'assistant')) {
               startTask(bound, '', { continuation: true });
             }
             break;
@@ -436,17 +440,24 @@ chrome.runtime.onConnect.addListener((port) => {
             break;
           }
           case 'start_region_select': {
-            if (bound && !bound.running) {
+            if (bound && !bound.running && !bound.live.busy) {
               const targetTab = await pickTargetTab(bound.windowId);
-              if (targetTab?.id) {
+              if (targetTab?.id && targetTab.active && targetTab.url && /^https?:/.test(targetTab.url)) {
                 try {
+                  await ensureSiteAllowed(bound, targetTab.url, bound.t('bg.regionPurpose'));
+                  const current = await chrome.tabs.get(targetTab.id);
+                  if (!current.active || current.url !== targetTab.url || bound.live.busy) throw new Error(bound.t('bg.localVisionStale'));
                   await chrome.scripting.executeScript({
                     target: { tabId: targetTab.id },
                     func: inPageRegionSelector,
                   });
-                } catch {
-                  bound.error('无法在当前页面开启框选（该页面受浏览器安全限制禁止注入脚本）');
+                } catch (error) {
+                  bound.error(error instanceof Error ? error.message : bound.t('bg.localVisionStale'));
+                  bound.emit({ type: 'region_select_canceled' });
                 }
+              } else {
+                bound.error(bound.t('bg.localVisionStale'));
+                bound.emit({ type: 'region_select_canceled' });
               }
             }
             break;
@@ -520,18 +531,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     return undefined;
   }
-  if (msg?.type === 'inpage_region_selected' && msg.rect) {
+  if (msg?.type === 'inpage_region_selected' && msg.rect && sender.frameId === 0) {
     void (async () => {
       const winId = sender.tab?.windowId;
       const tabId = sender.tab?.id;
       if (winId != null && tabId != null) {
         const s = sessions.get(winId);
-        if (s) {
+        if (s && !s.live.busy && sender.url && /^https?:/.test(sender.url)) {
           try {
-            const snippet = await captureRegionScreenshot(winId, tabId, msg.rect, msg.elementsSummary);
-            s.emit({ type: 'region_selected', region: snippet });
+            await ensureSiteAllowed(s, sender.url, s.t('bg.regionPurpose'));
+            const localOnly = !!s.cfg.localVision?.enabled;
+            const current = async () => {
+              const tab = await chrome.tabs.get(tabId);
+              return tab.active && tab.windowId === winId && tab.url === sender.url && !s.live.busy;
+            };
+            if (!await current()) throw new Error(s.t('bg.localVisionStale'));
+            const snippet = await captureRegionScreenshot(winId, tabId, msg.rect, localOnly ? undefined : msg.elementsSummary);
+            if (!await current()) throw new Error(s.t('bg.localVisionStale'));
+            s.emit({ type: 'region_selected', region: { ...snippet, localOnly, sourceTabId: tabId, documentId: sender.documentId } });
           } catch (e: any) {
             s.error(`选区裁剪失败: ${e?.message || String(e)}`);
+            s.emit({ type: 'region_select_canceled' });
           }
         }
       }

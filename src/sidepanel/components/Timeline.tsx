@@ -28,8 +28,6 @@ export function Timeline({
 }: Props) {
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   if (!items.length) return <Welcome onSelect={onSelectExample} />;
-  // 只有最后一条「继续」提示可点，避免历史里多个按钮
-  const lastContinueId = [...items].reverse().find((it) => it.kind === 'info' && it.action === 'continue')?.id;
   return (
     <>
       <div className="timeline">
@@ -44,7 +42,7 @@ export function Timeline({
             onPreview={setPreviewSrc}
             onSaveSkill={onSaveSkill}
             running={running}
-            canContinue={!running && it.id === lastContinueId}
+            canContinue={!running && it === items.at(-1)}
           />
         ))}
       </div>
@@ -405,12 +403,14 @@ function AssistantRow({
           <div className="reasoning-content">{item.reasoning}</div>
         </details>
       )}
-      <div
+      {item.localOnly ? (
+        <div className="md" style={{ whiteSpace: 'pre-wrap' }}>{item.text}</div>
+      ) : <div
         ref={contentRef}
         onClick={handleContentClick}
         className={'md' + (item.done ? '' : ' streaming')}
         dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text || (item.done ? '' : '…')) }}
-      />
+      />}
       {item.done && item.text && (
         <div className="msg-actions">
           <button
@@ -441,7 +441,7 @@ function AssistantRow({
               </button>
             </>
           )}
-          {onSaveSkill && (
+          {onSaveSkill && !item.localOnly && (
             <button
               type="button"
               className="msg-act-btn skill-act"

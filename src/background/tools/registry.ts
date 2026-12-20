@@ -48,7 +48,7 @@ const labels: Record<string, [string, string]> = {
   handle_dialog: ['处理对话框', 'Handle dialog'], gif_creator: ['保存动图', 'Save GIF'],
 };
 
-async function previewTool(session: Session, name: string, input: Record<string, any>, tabId: number, url?: string) {
+async function previewTool(session: Session, name: string, input: Record<string, any>, tabId: number, url?: string, confirmLabel?: string) {
   if (reads.has(name) || (name === 'computer' && ['wait', 'screenshot'].includes(input.action)) ||
       (name === 'handle_dialog' && input.action === 'status') ||
       (name === 'request_human_intervention' && session.live.state.mode !== 'guide')) return;
@@ -62,11 +62,11 @@ async function previewTool(session: Session, name: string, input: Record<string,
   }
   const c = input.coordinate ?? input.start;
   const point = Array.isArray(c) ? imageToCss(tabId, Number(c[0]), Number(c[1])) : undefined;
-  await session.live.preview(tabId >= 0 && /^https?:/.test(url ?? '') ? tabId : null, label,
-    { ref: input.ref, point });
+  await session.live.preview(tabId >= 0 && /^https?:/.test(url ?? '') ? tabId : null, confirmLabel || label,
+    { ref: input.ref, point }, !!confirmLabel);
 }
 
-export async function executeToolUse(session: Session, tu: ToolUseBlock, verifyFrame?: () => Promise<boolean>): Promise<ToolOutput> {
+export async function executeToolUse(session: Session, tu: ToolUseBlock, verifyFrame?: () => Promise<boolean>, confirmLabel?: string): Promise<ToolOutput> {
   const def = defs.find((d) => d.name === tu.name);
   if (!def) {
     return { content: [{ type: 'text', text: `Unknown tool: ${tu.name}` }], isError: true };
@@ -81,7 +81,8 @@ export async function executeToolUse(session: Session, tu: ToolUseBlock, verifyF
       tab = await getTab(tabId);
       await ensureSiteAllowed(session, tab.url || tab.pendingUrl, session.t('bg.purposeExec', [tu.name]));
     }
-    if (session.live?.active) await previewTool(session, tu.name, input, tabId, tab?.url);
+    if (confirmLabel && !session.live?.active) throw new Error('An interactive confirmation is required.');
+    if (session.live?.active) await previewTool(session, tu.name, input, tabId, tab?.url, confirmLabel);
     session.controller?.signal.throwIfAborted();
     if (tab && session.live?.state.mode !== 'guide') {
       // 透明标识：凡 agent 操作过的（已授权）标签，都归入 Agent 标签组，每标签仅一次
@@ -98,7 +99,11 @@ export async function executeToolUse(session: Session, tu: ToolUseBlock, verifyF
     session.controller?.signal.throwIfAborted();
     const run = () => def.run({ session, tabId }, input);
     const waiting = tu.name === 'wait_for' || (tu.name === 'computer' && input.action === 'wait');
+    const writing = session.live?.active && (tu.name === 'form_input' ||
+      (tu.name === 'computer' && ['left_click', 'double_click', 'triple_click', 'type'].includes(input.action)));
+    if (writing) session.live.awaitingResult = true;
     const out = waiting && session.live?.active ? await session.live.thinking(run) : await run();
+    if (writing && !confirmLabel && !session.aborted && !out.isError) session.live.awaitingResult = false;
     if (tabId > 0 && tu.name !== 'handle_dialog') {
       const openDialog = getOpenDialog(tabId);
       if (openDialog) {

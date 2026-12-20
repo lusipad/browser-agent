@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser Agent · 本机操作练习</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; color: #14284b; background: #eff3f8; font: 16px/1.6 system-ui, sans-serif }
+  main { width: min(390px, 76vw); padding: clamp(20px, 5vw, 42px); background: white; border-radius: 16px; box-shadow: 0 4px 28px #19335614 }
+  h1 { margin: 4px 0 20px; font-size: 24px }
+  h2 { margin: 4px 0 24px; font: 600 36px/1.15 Consolas, monospace; letter-spacing: .15em }
+  small, p { color: #495d78; font-size: 14px }
+  section { display: flex; gap: 20px }
+  button { flex: 1; background: #ce263c; color: white; font: 600 21px system-ui; border: 0; border-radius: 9px; padding: 16px; cursor: pointer }
+  #blue { background: #225fe3 }
+  output { display: block; margin-top: 12px }
+  p { border-top: 1px solid #dce3ed; padding-top: 18px; margin: 20px 0 0 }
+</style>
+<main>
+  <small>Browser Agent · 本机操作练习</small>
+  <h1>选择主题颜色</h1>
+  <small>示例订单号</small>
+  <h2>A102</h2>
+  <section><button id="red">红色</button><button id="blue">蓝色</button></section>
+  <output id="color">尚未点击</output>
+  <p id="support">当前浏览器未提供 WebMCP，可练习框选和点击。</p>
+  <output id="shipping"></output>
+</main>
+<script type="module">
+  let clicks = 0, queries = 0;
+  document.querySelector('section').onclick = event => {
+    if (event.target.tagName !== 'BUTTON') return;
+    document.querySelector('#color').textContent = '已选' + event.target.textContent + ' · 点击 ' + ++clicks + ' 次';
+  };
+  const context = document.modelContext ?? navigator.modelContext;
+  if (context?.registerTool) {
+    await context.registerTool({
+      name: 'lookup_order',
+      description: 'Look up the shipping status of an order by its order number. 查询订单物流状态。',
+      annotations: { readOnlyHint: true },
+      inputSchema: { type: 'object', properties: { orderId: { type: 'string' } }, required: ['orderId'] },
+      execute({ orderId }) {
+        const data = orderId === 'A102' ? { orderId, status: '已发货', tracking: 'SF6789' } : { orderId, status: '未找到' };
+        document.querySelector('#shipping').textContent =
+          [data.orderId, data.status, data.tracking, '查询 ' + ++queries + ' 次'].filter(Boolean).join(' · ');
+        return data;
+      }
+    });
+    document.querySelector('#support').textContent = '已注册 WebMCP 工具 lookup_order，可查询示例订单。';
+  }
+</script>
+</html>

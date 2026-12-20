@@ -10,6 +10,19 @@ test('mergeConfig: 空输入回落默认', () => {
   assert.equal(c.defaultBindingId, DEFAULT_CONFIG.defaultBindingId);
 });
 
+test('v1.0: 升级不启用页面工具或本机截图，三种能力独立配置', () => {
+  const cfg = mergeConfig({ version: 2, system1: { enabled: true } });
+  assert.equal(cfg.webMcpEnabled, false);
+  assert.deepEqual(cfg.localVision, { enabled: false, baseUrl: 'http://127.0.0.1:18181/v1', model: 'qwen3-vl:2b' });
+  const local = mergeConfig({ localVision: { enabled: true, model: 'local' }, webMcpEnabled: true });
+  assert.equal(local.localVision?.enabled, true);
+  assert.equal(local.localVision?.model, 'local');
+  assert.equal(local.localVision?.baseUrl, cfg.localVision?.baseUrl);
+  assert.equal(local.webMcpEnabled, true);
+  assert.equal(local.system1?.enabled, false);
+  assert.equal(mergeConfig({ webMcpEnabled: 'false', localVision: { enabled: 'false' } }).localVision?.enabled, false);
+});
+
 test('mergeConfig: 决策引擎按服务商选择默认端点和版本，默认不发送截图', () => {
   for (const [provider, baseUrl, model] of [
     ['typesafe', 'https://api.typesafe.ai/v1', 'jev-1.16.0'],

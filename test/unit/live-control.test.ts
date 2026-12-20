@@ -6,6 +6,26 @@ import { runTurn } from '../../src/background/agent';
 import { executeToolUse, registerTools } from '../../src/background/tools/registry';
 import { browserTools } from '../../src/background/tools/browser';
 
+test('WebMCP 与本地视觉在自动模式下仍需当前预览的明确确认', async t => {
+  const s = new Session(1, DEFAULT_CONFIG);
+  let clicked = 0;
+  const task = s.live.start('测试页面工具', async () => {
+    s.controller = new AbortController();
+    await s.live.preview(null, '调用网页工具', {}, true);
+    clicked++;
+  });
+  await t.waitFor(() => assert.equal(s.live.state.phase, 'preview'));
+  const pending = s.live.state;
+  s.live.control('confirm', 'stale');
+  assert.equal(clicked, 0);
+  s.live.control('confirm', pending.previewId);
+  await task;
+  assert.equal(pending.requiresConfirm, true);
+  assert.equal(clicked, 1);
+  assert.equal(s.live.state.mode, 'auto');
+  assert.equal(s.live.state.phase, 'idle');
+});
+
 test('只有本次预览能放行，取消后迟到的确认不生效', async t => {
   const session = new Session(1, DEFAULT_CONFIG);
   const live = session.live;
@@ -85,6 +105,34 @@ test('只引导也拦住技能重放，不写入表单', async t => {
   await task;
   assert.equal(session.activeSkillStepIndex, 0);
   assert.deepEqual(commands, ['live_target', 'live_show', 'live_hide']);
+});
+
+test('已派发且未核实的任务不能跨后台重启重放，改口的新目标仍能执行', async () => {
+  const { live } = new Session(1, DEFAULT_CONFIG);
+  const tasks: [string, boolean][] = [];
+  await live.start('提交一次', async goal => {
+    tasks.push([goal, live.awaitingResult]);
+    if (tasks.length === 1) {
+      live.awaitingResult = true;
+      live.control('takeover');
+    }
+  });
+  assert.deepEqual(live.checkpoint(), { mode: 'auto' });
+  live.steer('读取回执');
+  assert.deepEqual(tasks, [['提交一次', false], ['读取回执', false]]);
+});
+
+test('后台回收后无法还原框选上下文，不把本机问题恢复为普通任务', async t => {
+  const s = new Session(1, DEFAULT_CONFIG);
+  await s.live.start('读取本机编号', async () => s.live.control('pause'), false);
+  assert.equal(s.live.state.phase, 'paused');
+  const saved = s.live.checkpoint();
+  assert.deepEqual(saved, { mode: 'auto' });
+  const restored = new Session(1, DEFAULT_CONFIG);
+  const restart = t.mock.fn(async () => {});
+  restored.live.restore(saved, restart);
+  restored.live.control('resume');
+  assert.equal(restart.mock.callCount(), 0);
 });
 
 test('后台恢复只保留暂停的目标与模式，不恢复旧确认和动作', async t => {

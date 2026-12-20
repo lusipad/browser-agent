@@ -166,6 +166,12 @@ export interface WebBridgeConfig {
   authToken?: string;
 }
 
+export interface LocalVisionConfig {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+}
+
 export interface AppConfig {
   version: 2;
   providers: ProviderConfig[];
@@ -175,6 +181,8 @@ export interface AppConfig {
   safety: SafetySettings;
   advanced: AdvancedSettings;
   system1?: System1Config;
+  webMcpEnabled?: boolean;
+  localVision?: LocalVisionConfig;
   webbridge?: WebBridgeConfig;
   sites: SitePermissions;
   sync?: SyncSettings;
@@ -190,7 +198,7 @@ export type ApprovalDecision = 'allow_once' | 'allow_site' | 'deny';
 
 export type TimelineItem =
   | { kind: 'user'; id: string; text: string; image?: string; regionInfo?: { w: number; h: number } }
-  | { kind: 'assistant'; id: string; text: string; done: boolean; reasoning?: string }
+  | { kind: 'assistant'; id: string; text: string; done: boolean; reasoning?: string; localOnly?: boolean }
   | {
       kind: 'tool';
       id: string;
@@ -293,6 +301,9 @@ export interface RegionSnippet {
   w: number;
   h: number;
   elementsSummary?: string;
+  localOnly?: boolean;
+  sourceTabId?: number;
+  documentId?: string;
 }
 
 // ============================================================
@@ -305,6 +316,7 @@ export interface LiveState {
   phase: 'idle' | 'running' | 'preview' | 'paused' | 'takeover' | 'guiding';
   label?: string;
   previewId?: string;
+  requiresConfirm?: boolean;
 }
 export type LiveCommand = 'pause' | 'takeover' | 'resume' | 'confirm' | 'stop';
 

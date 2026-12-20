@@ -3,10 +3,14 @@ import { useT } from '../../shared/i18nReact';
 import type { LiveCommand, LiveMode, LiveState, RegionSnippet } from '../../shared/types';
 import type { SkillMeta } from '../../shared/skill';
 import { matchSkills } from '../../shared/skillMatch';
+import { VoiceControls } from './VoiceControls';
+import type { Lang } from '../../shared/i18n';
 
 interface Props {
   running: boolean;
   hasModel: boolean;
+  voiceLang?: Lang;
+  awaitingUser?: boolean;
   region?: RegionSnippet | null;
   skills?: SkillMeta[];
   draftText?: string;
@@ -37,7 +41,7 @@ function LiveControls({ running, live, onMode, onControl }: Props) {
     );
   }
   const canResume = live.phase === 'paused' || live.phase === 'takeover';
-  const canConfirm = live.mode === 'confirm' && live.phase === 'preview' && live.previewId;
+  const canConfirm = (live.mode === 'confirm' || live.requiresConfirm) && live.phase === 'preview' && live.previewId;
   const status = canConfirm ? t('live.awaiting') : t(`live.${live.phase === 'idle' ? 'running' : live.phase}`);
   return (
     <div className="live-session" data-phase={live.phase}>
@@ -312,7 +316,7 @@ export function Composer(props: Props) {
             className="region-chip-thumb"
           />
           <div className="region-chip-meta">
-            <span className="region-chip-title">🎯 {t('composer.regionSelected')}</span>
+            <span className="region-chip-title">🎯 {t(props.region.localOnly ? 'composer.regionLocal' : 'composer.regionSelected')}</span>
             <span className="region-chip-dim">{props.region.w} × {props.region.h} px</span>
           </div>
           <button
@@ -397,6 +401,11 @@ export function Composer(props: Props) {
           onKeyDown={handleKeyDown}
           rows={1}
         />
+        {props.voiceLang && (
+          <VoiceControls key={props.voiceLang} lang={props.voiceLang} live={props.live} onControl={props.onControl}
+            onSend={props.onSend} canStart={props.hasModel || props.running} awaitingUser={!!props.awaitingUser}
+            hasDraft={!!text.trim() || composing} />
+        )}
         <button className="send-btn" onClick={submit} disabled={!canSend} title={sendLabel} aria-label={sendLabel}>
           ↑
         </button>

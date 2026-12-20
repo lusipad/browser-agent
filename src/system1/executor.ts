@@ -11,6 +11,7 @@ export interface FastStepResult {
   summary: string;
   needsSystem2: boolean;
   isDone?: boolean;
+  unconfirmed?: boolean;
 }
 
 export async function executeFastAction(
@@ -82,13 +83,13 @@ export async function executeFastAction(
     }, verifyFrame);
 
     if (out.isError) {
-      const targetDesc = targetRef ? `[${targetRef}]` : `coordinate (${coordinate?.join(', ')})`;
       return {
         executed: false,
         action,
         targetRef,
-        summary: `Click failed on ${targetDesc}, delegating to System 2`,
-        needsSystem2: true,
+        summary: session.t('bg.actionUnknown'),
+        needsSystem2: false,
+        unconfirmed: true,
       };
     }
 
@@ -139,8 +140,9 @@ export async function executeFastAction(
         executed: false,
         action,
         targetRef,
-        summary: `${action} failed on [${targetRef}], delegating to System 2`,
-        needsSystem2: true,
+        summary: session.t('bg.actionUnknown'),
+        needsSystem2: false,
+        unconfirmed: true,
       };
     }
 

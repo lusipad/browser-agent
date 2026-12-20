@@ -1,11 +1,9 @@
 // 页面端区域框选器：自包含轻量脚本，注入到页面后提供十字准星与半透明框选交互
 export function inPageRegionSelector(): void {
   const g = globalThis as any;
-  if (g.__ba_region_active) {
-    const existing = document.getElementById('__ba_region_overlay');
-    if (existing) existing.remove();
-  }
-  g.__ba_region_active = true;
+  g.__baRegionCleanup?.();
+  g.__baRegionCleanup = cleanup;
+  g.__baVisualsHost?.remove();
 
   const overlay = document.createElement('div');
   overlay.id = '__ba_region_overlay';
@@ -61,13 +59,15 @@ export function inPageRegionSelector(): void {
   let isDragging = false;
 
   function cleanup(): void {
-    g.__ba_region_active = false;
+    delete g.__baRegionCleanup;
     overlay.remove();
+    window.removeEventListener('mousemove', onMouseMove, true);
+    window.removeEventListener('mouseup', onMouseUp, true);
     document.removeEventListener('keydown', onKeyDown, true);
   }
 
   function onMouseDown(e: MouseEvent): void {
-    if (e.button !== 0) return;
+    if (!e.isTrusted || e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     startX = e.clientX;
@@ -97,8 +97,8 @@ export function inPageRegionSelector(): void {
     box.style.height = height + 'px';
   }
 
-  function onMouseUp(e: MouseEvent): void {
-    if (!isDragging) return;
+  async function onMouseUp(e: MouseEvent): Promise<void> {
+    if (!e.isTrusted || !isDragging) return;
     e.preventDefault();
     e.stopPropagation();
     isDragging = false;
@@ -142,7 +142,8 @@ export function inPageRegionSelector(): void {
             r.width > 0 &&
             r.height > 0
           ) {
-            const text = (el.innerText || el.textContent || (el as HTMLInputElement).value || '').replace(/\s+/g, ' ').trim();
+            if (el.matches('input,textarea,select,[contenteditable]')) continue;
+            const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
             if (text && text.length < 80) {
               els.push(`${el.tagName.toLowerCase()}: "${text}"`);
             }
@@ -157,6 +158,10 @@ export function inPageRegionSelector(): void {
     cleanup();
 
     if (width >= 10 && height >= 10) {
+      // 等遮罩消失后的页面实际绘制完毕，否则裁剪会保留蓝框和灰色遮罩。
+      const start = performance.now();
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      if (document.hidden || performance.now() - start > 1000 || g.__baRegionCleanup) return;
       chrome.runtime.sendMessage({
         type: 'inpage_region_selected',
         rect: {

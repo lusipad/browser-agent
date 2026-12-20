@@ -8,7 +8,7 @@ _Last updated / 最后更新 2026-12-20_
 
 Browser Agent ("the extension") is an AI browser agent that runs in the Chrome sidebar. This policy explains what data the extension processes.
 
-**Core principle: the extension has no developer backend. Your data is only sent where you configure it — your chosen model endpoint.**
+**The extension has no developer backend. Your model settings, voice selection and approved site actions determine which services process your data.**
 
 ### Data Processed
 
@@ -16,15 +16,19 @@ Browser Agent ("the extension") is an AI browser agent that runs in the Chrome s
 |---|---|---|
 | API keys | Call configured model endpoints | Local by default. Keys sync only if you enable key sync. |
 | Conversations & session history | Display and resume conversations | Local only (`chrome.storage.local` / `session`) |
-| Page content & screenshots (authorized pages) | Sent as context to your model for decision-making | Sent to your configured endpoint; not stored elsewhere |
+| Authorized page content, screenshots and tool results | Decide and verify actions | May appear in local sessions, history or exports |
+| Microphone audio | Recognize speech while you enable listening | The extension processes clips in memory. It does not save recordings. |
+| Voice commands | Start or change tasks | Submitted task text follows the same rules as typed messages |
 | Site authorization records | Enforce per-site permission policy | Local only (`chrome.storage.local`) |
 
 ### Where Data Goes
 
 - Model requests go directly from the extension to the endpoints you configure. Enabling System 1 can send page text, element labels, ordinary field values and recent actions to a separate decision service. Its vision option can also send a viewport screenshot. Decido-Web uses text and DOM data only. The primary model may still receive page data for fallback and verification.
-- Sent content includes: your instructions, authorized page text/structure, screenshots (vision models), and tool call results.
+- **WebMCP** is off by default. On authorized sites, the primary model may see your request, the site origin and tool definitions before you confirm a call. Confirmation sends the displayed arguments to the page. The model may receive the result for summarization. The site controls the effects of its tools.
+- **Local vision** is off by default. Target location sends a viewport screenshot, the goal and recent actions to your selected loopback service. Local selection questions and cropped images go directly to that service and stay out of subsequent model messages. They can appear in local session history. Other model settings remain independent.
+- **Voice** starts only after you turn on the microphone. Local Whisper sends speech segments to `127.0.0.1:18182`. On-device recognition uses a browser language pack. Choosing the browser service may send audio to an online provider. The local modes never switch to the online option automatically. Submitted transcripts can reach your configured models. Optional status announcements use a local system voice.
 - **The model provider's own privacy policy applies** to data sent to them. Review your provider's terms.
-- The extension has **no developer backend** — nothing is sent to the extension author or any third-party analytics/advertising service.
+- The extension sends no data to the extension author or to third-party analytics or advertising services.
 
 ### What the Extension Does NOT Do
 
@@ -55,7 +59,7 @@ This extension is open source: <https://github.com/lusipad/browser-agent>. File 
 
 Browser Agent（下称"本扩展"）是一个在浏览器侧边栏运行的 AI 浏览器智能体。本政策说明本扩展处理哪些数据。
 
-**核心原则：本扩展没有自己的服务器，不收集任何数据到开发者处。你的数据只按你的配置发往你自己选择的大模型服务。**
+**本扩展没有开发者后端。模型配置、语音识别方式和你批准的网站操作决定哪些服务会处理数据。**
 
 ### 处理的数据
 
@@ -63,15 +67,19 @@ Browser Agent（下称"本扩展"）是一个在浏览器侧边栏运行的 AI �
 |---|---|---|
 | API Key | 调用配置的模型接口 | 默认保存在本机，主动开启密钥同步后才随配置同步 |
 | 对话内容、会话历史 | 展示与续接对话 | 仅本机 `chrome.storage.local` / `session` |
-| 页面内容与截图（已授权页面） | 作为上下文发给你的模型供决策 | 随请求发往你配置的端点，不另存 |
+| 已授权页面的内容、截图与工具结果 | 决策和校验 | 可能出现在本地会话、历史记录和导出文件中 |
+| 麦克风音频 | 开启聆听后用于语音识别 | 扩展在内存处理片段，不保存录音 |
+| 语音指令 | 下达任务或改口 | 已提交的任务文字与键入的消息采用同一留存规则 |
 | 站点授权记录 | 执行逐站授权策略 | 仅本机 `chrome.storage.local` |
 
 ### 数据发往哪里
 
 - 浏览器直接向你配置的模型端点发起请求。开启 System 1 后，页面文本、元素名称、普通字段值和近期动作也可能发送给独立的决策服务。开启决策视觉时还可能发送视口截图。Decido-Web 仅接收文字和 DOM 信息。回退和校验仍可能将页面数据发送给主模型。
-- 发送内容：你的指令、已授权页面的文本/结构、截图（视觉模型）、工具调用结果。
+- **WebMCP** 默认关闭。在已授权的网站上，主模型可以在你确认调用前收到任务、网站来源和工具定义。确认后，扩展把展示的参数交给网页，可将结果送给主模型归纳。工具的实际效果由网站决定。
+- **本地视觉** 默认关闭。定位目标会把视口截图、目标和近期操作发给所选的本机回环服务。本机框选的图片和问题只交给该服务，图片、问题和回答不加入后续模型对话，但可能保存在本地会话中。其他模型仍按各自配置工作。
+- **语音** 需主动开启麦克风。本机 Whisper 将语音分段发送到 `127.0.0.1:18182`。浏览器设备端使用离线语言包。选择「浏览器服务」后，浏览器可能将音频发送到在线服务。两种本地方式不会自动改用在线识别。已提交的转写文本可能发给所选模型。可选的状态播报使用本机系统语音。
 - **对发送到大模型服务的数据，适用该服务商自己的隐私政策。**
-- 本扩展**没有开发者后端**，不会把任何数据发送给开发者或任何第三方。
+- 本扩展不会把数据发送给开发者、第三方统计服务或广告服务。
 
 ### 本扩展不做什么
 

@@ -199,16 +199,19 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
     }
 
     // ---------------- 活体视觉高亮反馈 (__baVisuals) ----------------
+    function visualsHost(): HTMLElement {
+      if (g.__baVisualsHost?.isConnected) return g.__baVisualsHost;
+      const host = topDoc.createElement('div');
+      host.id = '__ba_visuals_host';
+      host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;';
+      (topDoc.body || topDoc.documentElement).appendChild(host);
+      g.__baVisualsHost = host;
+      return host;
+    }
+
     function highlightElement(el: Element, label?: string, durationMs = 1200): void {
       try {
-        const HOST_ID = '__ba_visuals_host';
-        let host = topDoc.getElementById(HOST_ID);
-        if (!host) {
-          host = topDoc.createElement('div');
-          host.id = HOST_ID;
-          host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;';
-          (topDoc.body || topDoc.documentElement).appendChild(host);
-        }
+        const host = visualsHost();
         const r = topRect(el);
         if (r.width <= 0 || r.height <= 0) return;
 
@@ -258,14 +261,7 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
 
     function pointerRipple(x: number, y: number, color = '#38bdf8'): void {
       try {
-        const HOST_ID = '__ba_visuals_host';
-        let host = topDoc.getElementById(HOST_ID);
-        if (!host) {
-          host = topDoc.createElement('div');
-          host.id = HOST_ID;
-          host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;';
-          (topDoc.body || topDoc.documentElement).appendChild(host);
-        }
+        const host = visualsHost();
         const dot = topDoc.createElement('div');
         dot.style.cssText = `
           position: fixed;
@@ -890,6 +886,8 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
         .slice(0, 254).map(o => ({ value: o.value, label: cleanText(o.label, 80) }));
     }
     function collect(): any {
+      // 动态波纹和高亮文案不属于模型输入，也不应干扰点击前后的严格帧比对。
+      if (payload?.forDecision) g.__baVisualsHost?.remove();
       const descs = gather(700);
       const meta = pageMeta();
       if (!payload?.forDecision) return { elements: descs.map(serialize), meta };
@@ -900,6 +898,7 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
         elements: safe.filter(d => !d.el.matches(':disabled,[aria-disabled="true"],input[type="file"]'))
           .map(d => ({ ...serialize(d), options: selectOptions(d.el) })),
         sensitive,
+        opaqueFrame: descs.some(d => d.inView && d.src === 'top' && d.role === 'iframe' && !(d.el as HTMLIFrameElement).contentDocument),
         pageText: sensitive ? undefined : cleanText(topDoc.body?.innerText, 3000),
       };
     }

@@ -4,12 +4,14 @@ import type { LiveCommand, LiveMode, LiveState, RegionSnippet } from '../../shar
 import type { SkillMeta } from '../../shared/skill';
 import { matchSkills } from '../../shared/skillMatch';
 import { VoiceControls } from './VoiceControls';
+import type { BgPort } from '../port';
 import type { Lang } from '../../shared/i18n';
 
 interface Props {
   running: boolean;
   hasModel: boolean;
   voiceLang?: Lang;
+  voiceEvents: Pick<BgPort, 'onMessage'>;
   awaitingUser?: boolean;
   region?: RegionSnippet | null;
   skills?: SkillMeta[];
@@ -20,10 +22,10 @@ interface Props {
   onSelectSkill?: (skillId: string) => void;
   onToggleSkills?: () => void;
   onToggleHistory?: () => void;
-  onSend: (text: string, region?: RegionSnippet) => void;
+  onSend: (text: string, region?: RegionSnippet, voiceChat?: true) => void;
   live: LiveState;
   onMode: (mode: LiveMode) => void;
-  onControl: (action: LiveCommand) => void;
+  onControl: (action: LiveCommand, spokenStop?: true) => void;
 }
 
 function LiveControls({ running, live, onMode, onControl }: Props) {
@@ -402,8 +404,10 @@ export function Composer(props: Props) {
           rows={1}
         />
         {props.voiceLang && (
-          <VoiceControls key={props.voiceLang} lang={props.voiceLang} live={props.live} onControl={props.onControl}
-            onSend={props.onSend} canStart={props.hasModel || props.running} awaitingUser={!!props.awaitingUser}
+          <VoiceControls key={props.voiceLang} lang={props.voiceLang} events={props.voiceEvents} live={props.live}
+            onControl={action => props.onControl(action, action === 'stop' ? true : undefined)}
+            onSend={(text, chat) => props.onSend(text, undefined, chat)}
+            canStart={props.hasModel || props.running} awaitingUser={!!props.awaitingUser}
             hasDraft={!!text.trim() || composing} />
         )}
         <button className="send-btn" onClick={submit} disabled={!canSend} title={sendLabel} aria-label={sendLabel}>

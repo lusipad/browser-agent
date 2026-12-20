@@ -6,6 +6,18 @@ import { runTurn } from '../../src/background/agent';
 import { executeToolUse, registerTools } from '../../src/background/tools/registry';
 import { browserTools } from '../../src/background/tools/browser';
 
+test('手动停止会要求侧栏丢弃在途语音，语音停止任务时保持聆听', async t => {
+  const session = new Session(1, DEFAULT_CONFIG);
+  const events = t.mock.method(session, 'emit', () => {});
+  for (const spoken of [true, false]) {
+    await session.live.start('查询进度', async () => session.live.control('pause'));
+    session.live.control('stop', undefined, spoken);
+    const endings = events.mock.calls.filter(call => call.arguments[0].type === 'live_stopped');
+    assert.equal(endings.length, spoken ? 0 : 1);
+    assert.equal(session.live.state.phase, 'idle');
+  }
+});
+
 test('WebMCP 与本地视觉在自动模式下仍需当前预览的明确确认', async t => {
   const s = new Session(1, DEFAULT_CONFIG);
   let clicked = 0;
@@ -111,9 +123,9 @@ test('已派发且未核实的任务不能跨后台重启重放，改口的新�
   const { live } = new Session(1, DEFAULT_CONFIG);
   const tasks: [string, boolean][] = [];
   await live.start('提交一次', async goal => {
-    tasks.push([goal, live.awaitingResult]);
+    tasks.push([goal, live.pendingTabId != null]);
     if (tasks.length === 1) {
-      live.awaitingResult = true;
+      live.pendingTabId = 5;
       live.control('takeover');
     }
   });

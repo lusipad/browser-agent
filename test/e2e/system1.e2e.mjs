@@ -8,7 +8,7 @@ import path from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 
-let dir, browser, panel, page, origin, requests, validation;
+let dir, browser, panel, origin, requests, validation;
 const choice = value => ({ type: 'choice', choice: value, confidence: 1, probabilities: { [value]: 1 } });
 const server = createServer(async (req, res) => {
   if (req.method === 'GET') {
@@ -70,7 +70,6 @@ before(async () => {
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker', { timeout: 10000 });
   panel = browser.pages()[0];
   await panel.waitForURL(new URL('/options.html', worker.url()).href, { timeout: 10000 });
-  page = await browser.newPage();
 });
 
 after(async () => {
@@ -85,11 +84,17 @@ for (const [provider, model, fixture = provider] of [
   ['decido-web', 'decido-ai/decido-web-3-fast'],
   ['decido-web', 'decido-ai/decido-web-3-fast', 'select'],
 ]) {
-  test(`MV3 ${model} 模拟接口驱动${fixture === 'select' ? '下拉选择' : '可信点击'}并回读结果`, { timeout: 15000 }, async () => {
+  test(`MV3 ${model} 模拟接口驱动${fixture === 'select' ? '下拉选择' : '可信点击'}并回读结果`, { timeout: 15000 }, async t => {
     requests = [];
     validation = '';
+    const page = await browser.newPage();
+    t.after(() => page.close());
     await page.goto(origin + '/' + fixture);
     await page.bringToFront();
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
     const messages = await panel.evaluate(async ({ provider, origin, fixture }) => {
       const config = {
         system1: { enabled: true, provider, baseUrl: origin + (provider === 'google-decision' ? '/v1beta' : '/v1'), apiKey: 'test', visionEnabled: true },
@@ -105,7 +110,10 @@ for (const [provider, model, fixture = provider] of [
       return new Promise((resolve, reject) => {
         const notes = [];
         port.onMessage.addListener(msg => {
-          if (msg.type === 'snapshot') port.postMessage({ type: 'send', text: fixture === 'select' ? '选择次日达' : provider === 'typesafe' ? '点击蓝色方块' : '点击确认按钮' });
+          if (msg.type === 'snapshot') {
+            if (msg.items.length) return port.postMessage({ type: 'new_chat' });
+            port.postMessage({ type: 'send', text: fixture === 'select' ? '选择次日达' : provider === 'typesafe' ? '点击蓝色方块' : '点击确认按钮' });
+          }
           if (msg.type === 'item_upsert') {
             notes.push(msg.item.text || msg.item.summary);
             if (msg.item.kind === 'error') reject(new Error(notes.join('\n')));

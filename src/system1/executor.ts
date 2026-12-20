@@ -19,6 +19,7 @@ export async function executeFastAction(
   decision: System1DecisionResponse,
   elements: System1Element[],
   verifyFrame?: () => Promise<boolean>,
+  repeat = false,
 ): Promise<FastStepResult> {
   const { action, targetRef, text } = decision;
 
@@ -80,7 +81,7 @@ export async function executeFastAction(
       id: tuId,
       name: 'computer',
       input,
-    }, verifyFrame);
+    }, verifyFrame, repeat ? session.t('live.click') : undefined);
 
     if (out.isError) {
       return {
@@ -133,7 +134,7 @@ export async function executeFastAction(
       id: tuId,
       name: 'form_input',
       input: { ref: targetRef, value: text },
-    });
+    }, undefined, repeat ? session.t('live.input') : undefined);
 
     if (out.isError) {
       return {

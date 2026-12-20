@@ -38,6 +38,24 @@ export interface Shot {
   marks: BoxMark[]; // 实际画上去的编号框
 }
 
+/** 从已核对的整帧中裁出目标，保留图片像素偏移，坐标映射仍按原视口计算。 */
+export async function cropShot(shot: Shot, rect: { x: number; y: number; w: number; h: number }) {
+  const x = Math.round(rect.x * shot.w / shot.cssW);
+  const y = Math.round(rect.y * shot.h / shot.cssH);
+  const w = Math.min(shot.w - x, Math.round(rect.w * shot.w / shot.cssW));
+  const h = Math.min(shot.h - y, Math.round(rect.h * shot.h / shot.cssH));
+  const frame = new Blob([bytesFromB64(shot.data) as BlobPart], { type: shot.mediaType });
+  const bitmap = await createImageBitmap(frame, x, y, w, h);
+  try {
+    const canvas = new OffscreenCanvas(w, h);
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
+    const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 });
+    return { data: b64FromBytes(new Uint8Array(await blob.arrayBuffer())), w, h, x, y };
+  } finally {
+    bitmap.close();
+  }
+}
+
 export async function captureScreenshot(
   tabId: number,
   opts: { maxWidth: number; quality: number; marks?: RawMark[] },

@@ -57,7 +57,10 @@ export async function authorizedPage(s: Session, purpose: string) {
   await ensureSiteAllowed(s, tab.url, purpose);
   s.controller?.signal.throwIfAborted();
   const current = await chrome.tabs.get(id);
-  if (!current.active || current.url !== tab.url || s.currentTabId !== id) return null;
+  if (!current.active || current.windowId !== s.windowId || current.url !== tab.url || s.currentTabId !== id) {
+    s.live.control('takeover');
+    return null;
+  }
   return { id, url: tab.url };
 }
 
@@ -65,7 +68,7 @@ export async function authorizedPage(s: Session, purpose: string) {
 export async function tryPageTool(
   s: Session,
   attempted: Set<string>,
-  choose: (tools: ToolSpec[]) => Promise<ToolUseBlock | null>,
+  choose: (tools: ToolSpec[], page: { id: number; url: string }) => Promise<ToolUseBlock | null>,
 ): Promise<SiteResult | null> {
   const page = await authorizedPage(s, s.t('bg.webMcpPurpose'));
   if (!page) return null;
@@ -84,8 +87,12 @@ export async function tryPageTool(
     description: JSON.stringify({ site: tool.origin, name: tool.name, description: tool.description }),
     schema: tool.inputSchema,
   }));
+  // 单页应用的地址变化可能没有改变任何候选。相同步骤和工具定义只询问一次。
+  const request = JSON.stringify([s.activeSkillStepIndex, specs]);
+  if (attempted.has(request)) return null;
+  attempted.add(request);
   // 选择模型尚未调用页面。只有这一步失败时可安全地换执行路径。
-  const choice = await choose(specs).catch(() => null);
+  const choice = await choose(specs, page).catch(() => null);
   signal.throwIfAborted();
   const tool = choice && tools[specs.findIndex(spec => spec.name === choice.name)];
   if (!choice || !tool) {
@@ -107,9 +114,9 @@ export async function tryPageTool(
   s.upsert({ kind: 'tool', id, name, summary: args, status: 'running' });
   try {
     const content = await s.live.thinking(() => {
-      s.live.awaitingResult = true;
+      s.live.pendingTabId = page.id;
       return callWebMcp(page.id, tool, choice.input, signal);
-    });
+    }, page);
     signal.throwIfAborted();
     s.upsert({ kind: 'tool', id, name, summary: args, status: 'ok', detail: content });
     s.messages.push(

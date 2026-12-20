@@ -37,17 +37,74 @@ beforeEach(async () => {
     window.errors = [];
     window.starts = 0;
     window.speak = () => { gain.gain.value = 0.3; };
+    window.shortPhrase = () => {
+      // 先静音，再用强音起头、弱音收尾，检查转写文件实际保留了哪些采样。
+      const start = audio.currentTime + 1.4;
+      gain.gain.setValueAtTime(0.35, start);
+      gain.gain.setValueAtTime(0.08, start + 0.09);
+      gain.gain.setValueAtTime(0, start + 0.32);
+    };
+    window.clicks = () => {
+      const start = audio.currentTime + 0.05;
+      for (let i = 0; i < 7; i++) {
+        const at = start + i * 0.13;
+        gain.gain.setValueAtTime(0.3, at);
+        gain.gain.setValueAtTime(0, at + 0.012);
+      }
+      window.noiseOver = () => audio.currentTime > start + 1.5;
+    };
     navigator.mediaDevices.getUserMedia = async () => output.stream;
-    window.listen = () => {
+    window.listen = (overrides = {}) => {
       window.stopListening = speech.startLocalSpeech({
         lang: 'zh-CN', onReady: () => { window.ready = true; },
         onSpeechStart: () => { window.starts++; gain.gain.value = 0; },
         onFinal: text => heard.push(text), onError: error => errors.push(error),
+        ...overrides,
       });
     };
   });
 });
 afterEach(async () => page?.close());
+
+test('零散的短脉冲不会累计为插话或发送语音', async () => {
+  let requests = 0;
+  await page.route(endpoint, route => {
+    requests++;
+    return route.fulfill({ json: { text: '误识别' } });
+  });
+  await page.evaluate(() => listen());
+  await page.waitForFunction(() => window.ready);
+  await page.evaluate(() => clicks());
+  await page.waitForFunction(() => noiseOver());
+  assert.deepEqual(await page.evaluate(() => { stopListening(); return [starts, heard, errors]; }), [0, [], []]);
+  assert.equal(requests, 0);
+});
+
+test('静音后只发送短句，WebM 中保留首音和末尾的弱音', async () => {
+  await page.route(endpoint, route => route.fulfill({ json: { text: '接管' } }));
+  await page.evaluate(() => listen({ onSpeechStart: () => { window.starts++; } }));
+  await page.waitForFunction(() => window.ready);
+  const request = page.waitForRequest(endpoint);
+  await page.evaluate(() => shortPhrase());
+  const received = await request;
+  const body = new Response(received.postDataBuffer(), { headers: { 'content-type': received.headers()['content-type'] } });
+  const webm = (await body.formData()).get('file');
+  const result = await page.evaluate(async data => {
+    const context = new AudioContext();
+    const clip = await context.decodeAudioData(Uint8Array.from(atob(data), ch => ch.charCodeAt(0)).buffer);
+    await context.close();
+    const samples = clip.getChannelData(0);
+    const first = samples.findIndex(v => Math.abs(v) > 0.03);
+    const high = samples.findLastIndex(v => Math.abs(v) > 0.17);
+    const last = samples.findLastIndex(v => Math.abs(v) > 0.03);
+    return { lead: first / clip.sampleRate, strong: (high - first) / clip.sampleRate, total: (last - first) / clip.sampleRate };
+  }, Buffer.from(await webm.arrayBuffer()).toString('base64'));
+  assert.ok(result.lead >= 0 && result.lead < 0.25, JSON.stringify(result));
+  assert.ok(result.strong > 0.045 && result.strong < 0.13, JSON.stringify(result));
+  assert.ok(result.total > 0.27 && result.total < 0.36, JSON.stringify(result));
+  await page.waitForFunction(() => heard.length === 1);
+  assert.deepEqual(await page.evaluate(() => { stopListening(); return [starts, heard, errors]; }), [1, ['接管'], []]);
+});
 
 test('本地语音仅按有声分句发送 WebM，收到终稿后可继续下一句', async () => {
   const requests = [];
@@ -72,6 +129,23 @@ test('本地语音仅按有声分句发送 WebM，收到终稿后可继续下一
   }
 });
 
+test('只把识别为空的片段标记为无语音，原麦克风仍可立即识别下一句', async () => {
+  let count = 0;
+  await page.route(endpoint, route => route.fulfill({ json: { text: ++count === 1 ? '  ' : '继续' } }));
+  await page.evaluate(() => {
+    window.states = [];
+    listen({ onTranscribing: () => states.push('transcribing'), onSilence: () => states.push('silence') });
+  });
+  await page.waitForFunction(() => window.ready);
+  await page.evaluate(() => speak());
+  await page.waitForFunction(() => states.includes('silence') || heard.length);
+  assert.deepEqual(await page.evaluate(() => [states, heard, track.readyState]), [['transcribing', 'silence'], [], 'live']);
+  await page.evaluate(() => speak());
+  await page.waitForFunction(() => heard.length === 1);
+  assert.deepEqual(await page.evaluate(() => { stopListening(); return [states, heard, errors]; }),
+    [['transcribing', 'silence', 'transcribing'], ['继续'], []]);
+});
+
 test('关闭后释放迟到的麦克风流，不启动新录音', async () => {
   await page.evaluate(() => {
     const capture = navigator.mediaDevices.getUserMedia;
@@ -83,6 +157,19 @@ test('关闭后释放迟到的麦克风流，不启动新录音', async () => {
   await page.waitForFunction(() => track.readyState === 'ended');
   assert.deepEqual(await page.evaluate(() => [!!window.ready, heard, errors]), [false, [], []]);
 });
+
+for (const callback of ['onSpeechStart', 'onTranscribing']) {
+  test(`${callback} 中关闭聆听立即释放麦克风，不转写剩余录音`, async () => {
+    const requests = [];
+    page.on('request', req => requests.push(req.url()));
+    await page.evaluate(name => listen({ [name]: () => stopListening() }), callback);
+    await page.waitForFunction(() => window.ready);
+    await page.evaluate(() => speak());
+    await page.waitForFunction(() => track.readyState === 'ended');
+    assert.deepEqual(await page.evaluate(() => [heard, errors]), [[], []]);
+    assert.deepEqual(requests, []);
+  });
+}
 
 test('停止时取消识别请求，迟到结果不能触发任务', async () => {
   const pending = Promise.withResolvers();

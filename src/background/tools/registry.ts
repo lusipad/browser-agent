@@ -13,6 +13,7 @@ import { activeTabIn, addToAgentGroup, getTab } from '../tabs';
 
 export interface ToolCtx {
   session: Session;
+  beforePress?: () => Promise<void>;
   /** needsTab 的工具在执行前已完成解析与站点授权 */
   tabId: number;
 }
@@ -62,7 +63,7 @@ async function previewTool(session: Session, name: string, input: Record<string,
   }
   const c = input.coordinate ?? input.start;
   const point = Array.isArray(c) ? imageToCss(tabId, Number(c[0]), Number(c[1])) : undefined;
-  await session.live.preview(tabId >= 0 && /^https?:/.test(url ?? '') ? tabId : null, confirmLabel || label,
+  return session.live.preview(tabId >= 0 && /^https?:/.test(url ?? '') ? tabId : null, confirmLabel || label,
     { ref: input.ref, point }, !!confirmLabel);
 }
 
@@ -82,7 +83,7 @@ export async function executeToolUse(session: Session, tu: ToolUseBlock, verifyF
       await ensureSiteAllowed(session, tab.url || tab.pendingUrl, session.t('bg.purposeExec', [tu.name]));
     }
     if (confirmLabel && !session.live?.active) throw new Error('An interactive confirmation is required.');
-    if (session.live?.active) await previewTool(session, tu.name, input, tabId, tab?.url, confirmLabel);
+    const beforePress = session.live?.active ? await previewTool(session, tu.name, input, tabId, tab?.url, confirmLabel) : undefined;
     session.controller?.signal.throwIfAborted();
     if (tab && session.live?.state.mode !== 'guide') {
       // 透明标识：凡 agent 操作过的（已授权）标签，都归入 Agent 标签组，每标签仅一次
@@ -97,13 +98,19 @@ export async function executeToolUse(session: Session, tu: ToolUseBlock, verifyF
       throw new Error('The screenshot changed. Observe the page again before clicking.');
     }
     session.controller?.signal.throwIfAborted();
-    const run = () => def.run({ session, tabId }, input);
+    const run = () => def.run({ session, tabId, beforePress }, input);
     const waiting = tu.name === 'wait_for' || (tu.name === 'computer' && input.action === 'wait');
-    const writing = session.live?.active && (tu.name === 'form_input' ||
-      (tu.name === 'computer' && ['left_click', 'double_click', 'triple_click', 'type'].includes(input.action)));
-    if (writing) session.live.awaitingResult = true;
+    const clicking = tu.name === 'computer' && ['left_click', 'right_click', 'double_click', 'triple_click'].includes(input.action);
+    const writing = session.live?.active && (clicking || tu.name === 'form_input' ||
+      (tu.name === 'computer' && ['type', 'key', 'drag'].includes(input.action)));
+    if (writing) {
+      await session.live.checkActivePage(tabId, tab?.url);
+      session.controller?.signal.throwIfAborted();
+      if (!clicking) session.live.pendingTabId = tabId;
+    }
     const out = waiting && session.live?.active ? await session.live.thinking(run) : await run();
-    if (writing && !confirmLabel && !session.aborted && !out.isError) session.live.awaitingResult = false;
+    // 技能还需要业务验收。只收到浏览器点击回执时，恢复后仍须核对原标签。
+    if (writing && !session.activeSkill && !confirmLabel && !session.aborted && !out.isError) session.live.pendingTabId = undefined;
     if (tabId > 0 && tu.name !== 'handle_dialog') {
       const openDialog = getOpenDialog(tabId);
       if (openDialog) {

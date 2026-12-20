@@ -29,6 +29,7 @@ import './dispatch-cancel.test';
 import './execution.test';
 import './webmcp.test';
 import './voice.test';
+import './speech-output.test';
 import './local-vision.test';
 import './agent-retry.test';
 import './phase1_enhancements.test';

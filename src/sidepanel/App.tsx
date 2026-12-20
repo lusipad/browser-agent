@@ -286,9 +286,9 @@ export function App() {
         running={running}
         live={live}
         onMode={(mode) => port.post({ type: 'live_mode', mode })}
-        onControl={(action) => port.post(action === 'confirm'
+        onControl={(action, spokenStop) => port.post(action === 'confirm'
           ? { type: 'live_control', action, previewId: live.previewId }
-          : { type: 'live_control', action })}
+          : { type: 'live_control', action, spokenStop })}
         region={selectedRegion}
         skills={skills}
         draftText={draftText}
@@ -302,8 +302,9 @@ export function App() {
         }}
         onToggleSkills={() => setSkillDrawerOpen((v) => !v)}
         onToggleHistory={() => setHistoryOpen((v) => !v)}
-        onSend={(text, region) => port.post(running ? { type: 'steer', text } : { type: 'send', text, region })}
+        onSend={(text, region, voiceChat) => port.post(running ? { type: 'steer', text, voiceChat } : { type: 'send', text, region, voiceChat })}
         hasModel={!!bindingId || system1Enabled || localVision}
+        voiceEvents={port}
         voiceLang={connected && !recording && !historyOpen && !skillDrawerOpen && !selectedRegion ? lang : undefined}
         awaitingUser={items.some(item => (item.kind === 'approval' && !item.decision) ||
           (item.kind === 'human_intervention' && item.status === 'waiting'))}

@@ -114,7 +114,7 @@ async function archiveCurrent(s: Session): Promise<void> {
   if (s.messages.length) await saveConversation(s.toArchived());
 }
 
-function startTask(s: Session, text: string, options?: Parameters<typeof runTurn>[2]) {
+function startTask(s: Session, text: string, options?: Parameters<typeof runTurn>[2], voiceChat = false) {
   const goal = s.activeSkill?.description || text || (options?.region ? s.t('bg.localVisionRead')
     : [...s.timeline].reverse().find(item => item.kind === 'user')?.text || '');
   let skill = s.activeSkill;
@@ -131,12 +131,13 @@ function startTask(s: Session, text: string, options?: Parameters<typeof runTurn
       s.activeSkill = null;
       s.activeSkillStepIndex = 0;
     }
-  }, !options?.region);
+  }, !options?.region, voiceChat);
 }
 
 async function panelTurn(s: Session, text: string, options?: Parameters<typeof runTurn>[2]) {
   try {
-    if (!options?.continuation || s.currentTabId == null) {
+    if (s.live.voiceChat) s.currentTabId = null;
+    else if (!options?.continuation || s.currentTabId == null) {
       s.currentTabId = (await pickTargetTab(s.windowId))?.id ?? null;
     }
     if (!s.aborted) await runTurn(s, text, options);
@@ -167,7 +168,7 @@ chrome.runtime.onConnect.addListener((port) => {
           }
           case 'send': {
             if (bound && !bound.running && !bound.live.busy && (msg.text.trim() || msg.region)) {
-              startTask(bound, msg.text.trim(), { region: msg.region });
+              startTask(bound, msg.text.trim(), { region: msg.region }, !msg.region && msg.voiceChat === true);
             }
             break;
           }
@@ -184,10 +185,10 @@ chrome.runtime.onConnect.addListener((port) => {
             bound?.live.setMode(msg.mode);
             break;
           case 'live_control':
-            bound?.live.control(msg.action, msg.previewId);
+            bound?.live.control(msg.action, msg.previewId, msg.spokenStop);
             break;
           case 'steer':
-            bound?.live.steer(msg.text);
+            bound?.live.steer(msg.text, msg.voiceChat === true);
             break;
           case 'abort':
             if (bound?.live.busy) bound.live.control('stop');

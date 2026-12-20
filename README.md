@@ -116,6 +116,12 @@ npm run build        # outputs to dist/
 
 ---
 
+## Two-way voice in v1.1
+
+Click the microphone in the sidebar, select **Two-way voice** and start the mic. The assistant reads new replies sentence by sentence while it listens. Speak over the reply, say “Stop talking” or click **Interrupt** to stop playback. Use headphones when possible. Site approvals and action confirmations still require a click.
+
+Local vision now checks visible button names for a unique match and crops eligible canvas targets before inference. [Setup, measurements and reproduction](docs/releases/v1.1.0.md)
+
 ## WebMCP, voice control and local vision in v1.0
 
 In **Settings → Decision Engine**, enable WebMCP or local vision as needed. Each step can use recorded actions, page tools, System 1, local vision or the primary model, in that order. Review each page tool call and visual click before it runs. With local vision on, press `Alt + S` to read a selection locally.

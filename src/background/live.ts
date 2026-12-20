@@ -17,8 +17,9 @@ export class LiveControl {
   state: LiveState = { mode: 'auto', phase: 'idle' };
   private turn?: Turn;
   private goal = '';
+  voiceChat = false;
   private canRestoreGoal = true;
-  private pendingGoal?: string;
+  private pending?: { goal: string; tabId: number };
   private runId = '';
   private overlayTab?: number;
   private restart = false;
@@ -29,14 +30,16 @@ export class LiveControl {
   get active() { return !!this.runId; }
   get busy() { return !!this.turn; }
   // 操作已发出时，暂停、接管和旧请求退出都不能使原任务变回可直接重放。
-  get awaitingResult() { return this.pendingGoal === this.goal; }
-  set awaitingResult(pending: boolean) { this.pendingGoal = pending ? this.goal : undefined; }
+  get pendingTabId() { return this.pending?.goal === this.goal ? this.pending.tabId : undefined; }
+  set pendingTabId(tabId: number | undefined) {
+    this.pending = tabId == null ? undefined : { goal: this.goal, tabId };
+  }
   showingElsewhere(tabId: number) { return this.overlayTab != null && this.overlayTab !== tabId; }
 
   checkpoint(): SavedControls {
     const { mode, phase } = this.state;
     // 框选的本机限制和技能的派发状态都在当前轮次中，后台重启后不能只凭文本重放。
-    if (!this.canRestoreGoal || this.awaitingResult) return { mode };
+    if (!this.canRestoreGoal || this.voiceChat || this.pendingTabId != null) return { mode };
     return phase === 'paused' || phase === 'takeover' ? { mode, phase, goal: this.goal } : { mode };
   }
 
@@ -61,9 +64,10 @@ export class LiveControl {
     void this.session.persist();
   }
 
-  async start(goal: string, turn: Turn, canRestoreGoal = true) {
+  async start(goal: string, turn: Turn, canRestoreGoal = true, voiceChat = false) {
     if (this.busy || this.session.running) return;
     this.goal = goal;
+    this.voiceChat = voiceChat;
     this.canRestoreGoal = canRestoreGoal && !this.session.activeSkill;
     this.turn = turn;
     await this.drive(false);
@@ -93,14 +97,16 @@ export class LiveControl {
 
   private clear() {
     this.turn = undefined;
-    this.pendingGoal = undefined;
+    this.voiceChat = false;
+    this.pending = undefined;
     this.goal = '';
     this.update('idle');
   }
 
-  steer(text: string) {
+  steer(text: string, voiceChat = false) {
     if (!this.busy || !text.trim()) return;
     this.goal = text.trim();
+    this.voiceChat = voiceChat;
     this.restart = true;
     if (this.active) {
       this.session.abort();
@@ -110,14 +116,15 @@ export class LiveControl {
     }
   }
 
-  control(action: LiveCommand, previewId?: string) {
+  control(action: LiveCommand, previewId?: string, spokenStop = false) {
+    if (action === 'stop' && !spokenStop) this.session.emit({ type: 'live_stopped' });
     if (!this.busy) return;
     if (action === 'confirm') {
       if (previewId && previewId === this.state.previewId && this.state.phase === 'preview') this.confirm?.();
       return;
     }
     if (action === 'resume') {
-      if (this.state.phase === 'paused' || this.state.phase === 'takeover') this.steer(this.goal);
+      if (this.state.phase === 'paused' || this.state.phase === 'takeover') this.steer(this.goal, this.voiceChat);
       return;
     }
     if (!['pause', 'takeover', 'stop'].includes(action)) return;
@@ -156,16 +163,37 @@ export class LiveControl {
     return result?.ok === true;
   }
 
+  // 移除预览后校验截图、控件可能耗时，派发前重新检查用户所在的标签。
+  async checkActivePage(tabId: number, expectedUrl: string | undefined) {
+    const s = this.session;
+    const signal = s.controller!.signal;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    signal.throwIfAborted();
+    const url = tab?.url && /^https?:/.test(tab.url) ? new URL(tab.url) : null;
+    if (!tab?.active || tab.windowId !== s.windowId || !url || tab.url !== expectedUrl ||
+        isBlockedHost(s.cfg, url.hostname) || !isAllowedHost(s.cfg, url.hostname, s.tempAllowedHosts, url.protocol)) {
+      this.control('takeover');
+      signal.throwIfAborted();
+    }
+  }
+
   // 仅在已授权的网页上监听真人操作。采集截图和派发 CDP 前都要移除覆盖层。
-  async thinking<T>(request: () => Promise<T>): Promise<T> {
+  async thinking<T>(request: () => Promise<T>, source?: { id: number; url: string }): Promise<T> {
     if (!this.active) return request();
     const s = this.session;
     const signal = s.controller!.signal;
     const tab = s.currentTabId != null ? await chrome.tabs.get(s.currentTabId).catch(() => null) : null;
     signal.throwIfAborted();
+    if (source && (!tab?.active || tab.windowId !== s.windowId || tab.id !== source.id ||
+        s.currentTabId !== source.id || tab.url !== source.url)) {
+      this.control('takeover');
+      signal.throwIfAborted();
+    }
     if (!tab?.active || !tab.url || !/^https?:/.test(tab.url)) return request();
     const url = new URL(tab.url);
     if (isBlockedHost(s.cfg, url.hostname) || !isAllowedHost(s.cfg, url.hostname, s.tempAllowedHosts, url.protocol)) {
+      if (source) this.control('takeover');
+      signal.throwIfAborted();
       return request();
     }
     try {
@@ -194,8 +222,8 @@ export class LiveControl {
       if (isBlockedHost(s.cfg, url.hostname) || !isAllowedHost(s.cfg, url.hostname, s.tempAllowedHosts, url.protocol)) return null;
       const info = await runInPage(tabId, 'live_target', target);
       if (!info?.valid || info.meta.url !== tab.url) return null;
-      // DOM 节点按原引用、中心、标签、遮挡与字段值核验。仅绝对坐标依赖完整视口尺寸。
-      if (target.ref || target.selector) {
+      // 仅绝对坐标依赖视口尺寸。DOM 仍核对原节点和位置，网页工具另行核对文档和注册状态。
+      if (!target.point || target.ref || target.selector) {
         const { url, timeOrigin, scrollX, scrollY } = info.meta;
         info.meta = { url, timeOrigin, scrollX, scrollY };
       }
@@ -226,9 +254,13 @@ export class LiveControl {
       this.confirm = undefined;
       if (!await this.hide(!!target.point) && !signal.aborted) this.control('takeover');
     }
-    signal.throwIfAborted();
-    if (before && JSON.stringify(before) !== JSON.stringify(await inspect().catch(() => null))) this.control('pause');
-    signal.throwIfAborted();
+    const recheck = async () => {
+      signal.throwIfAborted();
+      if (before && JSON.stringify(before) !== JSON.stringify(await inspect().catch(() => null))) this.control('pause');
+      signal.throwIfAborted();
+    };
+    await recheck();
     this.update('running');
+    return recheck;
   }
 }

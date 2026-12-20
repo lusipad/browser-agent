@@ -20,6 +20,8 @@ export interface System1Element {
   options?: { value: string; label: string }[];
   x?: number;
   y?: number;
+  w?: number;
+  h?: number;
 }
 
 export interface System1DecisionRequest {

@@ -6,13 +6,27 @@ const simplified: Record<string, string> = {
   權: '权', 訪: '访', 問: '问', 許: '许', 發: '发', 傳: '传', 刪: '删', 購: '购',
   買: '买', 轉: '转', 帳: '账', 賬: '账', 碼: '码', 驗: '验', 關: '关', 閉: '闭',
   麥: '麦', 風: '风', 聽: '听', 寫: '写', 來: '来', 語: '语', 單: '单', 別: '别', 點: '点', 擊: '击',
+  藍: '蓝', 鈕: '钮', 這: '这', 樣: '样', 紹: '绍', 釋: '释', 麼: '么', 開: '开', 頁: '页', 網: '网',
 };
+
+export function normalizeSpeech(text: string) {
+  return text.normalize('NFKC').trim().toLowerCase().replace(/[。,.!?、;:…\s]+$/u, '')
+    .replace(/\p{Script=Han}/gu, c => simplified[c] ?? c);
+}
+
+/** 只有明确的对话才省略浏览器工具。提到当前页面或操作的请求保留原执行路径。 */
+export function isVoiceChat(text: string) {
+  const t = normalizeSpeech(text);
+  if (/网页|页[面签]|网站|当前|这里|浏览器|屏幕|画布|按[钮键]|链接|选项卡|标签|搜索|查[询找]|打开|关闭|切换|点击|单击|选择|勾选|输入|填写|滚动|截图|下载|复制|提取|提交|订单|天气|最新|实时|价格|https?:\/\//.test(t)) return false;
+  if (/\b(?:browser|page|site|website|screen|tab|current|order|find|search|click|tap|press|open|close|fill|select|button|link|scroll|download|type|navigate|latest|weather|price)\b/.test(t)) return false;
+  return /^(?:你好|您好|谢谢|早上好|晚安|hello\b|hi\b|thanks?\b|please (?:explain|tell)|tell me|explain|what |when |where |who |why |how |can you tell)|介绍|解释|有哪|在哪|什么|怎么|如何|谁|讲[一讲个]|举个例子|再说一遍|接着说|呢$/.test(t);
+}
 
 /** 只路由整句控制词。语音没有批准权限或确认预览的通道。 */
 export function voiceAction(text: string, phase: LiveState['phase']) {
-  const value = text.normalize('NFKC').trim().toLowerCase().replace(/[。,.!?、;:…\s]+$/u, '')
-    .replace(/\p{Script=Han}/gu, c => simplified[c] ?? c);
+  const value = normalizeSpeech(text);
   const command = value.replace(/^(?:请|please\s+)/, '').trim();
+  if (/^(?:别说了|停止朗读|停止播报|stop (?:talking|speaking|reading))$/.test(command)) return 'quiet';
   if (/^(?:关闭麦克风|停止(?:语音|听写|监听)|stop listening|mute microphone)$/.test(command)) return 'close';
   if (/^(?:停止(?:任务|执行)?|终止(?:任务|执行)?|取消任务|(?:别|不要)(?:点(?:击)?|执行|继续)了?|stop(?: task| now| clicking)?|cancel task)$/.test(command)) return phase === 'idle' ? 'close' : 'stop';
   if (/^(?:暂停(?:任务)?|等一下|pause(?: task)?)$/.test(command)) return phase === 'idle' ? 'ignore' : 'pause';

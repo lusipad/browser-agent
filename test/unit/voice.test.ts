@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startBrowserSpeech, voiceAction } from '../../src/sidepanel/voice';
+import { isVoiceChat, startBrowserSpeech, voiceAction } from '../../src/sidepanel/voice';
 
 test('语音只把完整中英文控制词当成命令，暂停与接管后可继续', () => {
   assert.equal(voiceAction(' 请暂停！', 'running'), 'pause');
@@ -17,6 +17,17 @@ test('语音只把完整中英文控制词当成命令，暂停与接管后可�
   assert.equal(voiceAction('暂停', 'idle'), 'ignore');
   assert.equal(voiceAction('找到暂停按钮', 'running'), 'send');
   assert.equal(voiceAction('关闭麦克风', 'running'), 'close');
+  assert.equal(voiceAction('停止朗读。', 'idle'), 'quiet');
+  assert.equal(voiceAction('Stop talking.', 'running'), 'quiet');
+});
+
+test('普通对话不需要浏览器，网页操作和实时查询仍按浏览器任务执行', () => {
+  for (const q of ['你好', '你是谁？', '请用一句话介绍上海', '那下一句呢', '那它在哪裏', 'Can you tell me a story?', 'What is a neuron?']) {
+    assert.ok(isVoiceChat(q), q);
+  }
+  for (const q of ['这个页面上有什么', '今天天气怎么样', '请点击保存按钮', '打开这个链接', 'How much is it on this site?', 'What is the latest stock price?']) {
+    assert.ok(!isVoiceChat(q), q);
+  }
 });
 
 test('语音无法确认预览或授权，敏感指令和斜杠命令不能直接执行', () => {

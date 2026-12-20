@@ -3,19 +3,22 @@ import { translate, type Lang } from '../../shared/i18n';
 import { useT } from '../../shared/i18nReact';
 import type { LiveCommand, LiveState } from '../../shared/types';
 import { startLocalSpeech, type LocalSpeechOptions } from '../localSpeech';
-import { installSpeechPack, startBrowserSpeech, voiceAction } from '../voice';
+import { installSpeechPack, isVoiceChat, startBrowserSpeech, voiceAction } from '../voice';
+import { SpeechOutput } from '../speechOutput';
+import type { BgPort } from '../port';
 
 type Props = {
   lang: Lang;
+  events: Pick<BgPort, 'onMessage'>;
   live: LiveState;
   canStart: boolean;
   awaitingUser: boolean;
   hasDraft: boolean;
   onControl: (action: LiveCommand) => void;
-  onSend: (text: string) => void;
+  onSend: (text: string, voiceChat?: true) => void;
 };
 type Source = 'local' | 'device' | 'browser';
-type Stage = 'closed' | 'setup' | 'starting' | 'listening' | 'speaking' | 'review';
+type Stage = 'closed' | 'setup' | 'starting' | 'listening' | 'review';
 
 export function VoiceControls(props: Props) {
   const t = useT();
@@ -23,6 +26,10 @@ export function VoiceControls(props: Props) {
   const [source, setSource] = useState<Source>('local');
   const [language, setLanguage] = useState(props.lang === 'zh' ? 'zh-CN' : 'en-US');
   const [feedback, setFeedback] = useState(false);
+  const [duplex, setDuplex] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const output = useRef<SpeechOutput>();
   const [pack, setPack] = useState<'missing' | 'installing' | null>(null);
   const [caption, setCaption] = useState('');
   const [error, setError] = useState('');
@@ -34,16 +41,19 @@ export function VoiceControls(props: Props) {
   const { live } = props;
   const cue = live.phase === 'preview' && (live.mode === 'confirm' || live.requiresConfirm)
     ? 'awaiting' : live.phase;
-  const listening = stage === 'starting' || stage === 'listening' || stage === 'speaking';
+  const listening = stage === 'starting' || stage === 'listening';
 
   function cancel() {
     generation.current++;
+    output.current?.interrupt();
+    output.current = undefined;
     release.current?.();
     release.current = undefined;
   }
 
   function close() {
     cancel();
+    setTranscribing(false);
     setStage('closed');
     setPack(null);
     setCaption('');
@@ -71,10 +81,21 @@ export function VoiceControls(props: Props) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!listening && stage !== 'review') return;
+    return props.events.onMessage(msg => {
+      if (msg.type === 'snapshot' || msg.type === 'live_stopped') return close();
+      if (duplex) output.current?.receive(msg);
+    });
+  }, [stage, props.events, duplex]);
+
   function handleFinal(text: string) {
     const { live, awaitingUser, hasDraft, onControl, onSend } = current.current;
     const action = voiceAction(text, live.phase);
+    if (output.current?.isEcho(text) && !['pause', 'takeover', 'stop', 'close'].includes(action)) return;
+    output.current?.interrupt();
     if (action === 'close') return close();
+    if (action === 'quiet') return setCaption(text);
     if (action === 'ignore' || (awaitingUser && !['stop', 'pause', 'takeover'].includes(action))) {
       setCaption(t('voice.manual'));
       return;
@@ -87,7 +108,7 @@ export function VoiceControls(props: Props) {
       if (live.phase !== 'idle' && live.phase !== 'paused' && live.phase !== 'takeover') onControl('pause');
       setStage('review');
     } else {
-      onSend(text);
+      onSend(text, duplex && isVoiceChat(text) ? true : undefined);
     }
   }
 
@@ -95,20 +116,38 @@ export function VoiceControls(props: Props) {
     cancel();
     const id = generation.current;
     setStage('starting');
+    setTranscribing(false);
+    if (feedback || duplex) {
+      output.current = new SpeechOutput(language, setSpeaking, () => {
+        if (id !== generation.current) return;
+        setFeedback(false);
+        setDuplex(false);
+        setError(t('voice.noSpeaker'));
+      }, source === 'local');
+    }
     const options: LocalSpeechOptions = {
       lang: language,
       onReady: () => { if (generation.current === id) setStage('listening'); },
       onSpeechStart: () => {
         const { live, awaitingUser, onControl } = current.current;
-        if (generation.current !== id || awaitingUser || live.mode !== 'auto') return;
+        if (generation.current !== id) return;
+        output.current?.interrupt();
+        setTranscribing(false);
+        if (awaitingUser || live.mode !== 'auto') return;
         // 不能等语音转写结束再暂停 750 ms 的自动预览。此时播报会打断正在听取的改口。
         if (live.phase === 'running' || (live.phase === 'preview' && !live.requiresConfirm)) {
           lastCue.current = 'paused';
           onControl('pause');
         }
       },
+      onTranscribing: () => { if (generation.current === id) setTranscribing(true); },
+      onSilence: () => { if (generation.current === id) setTranscribing(false); },
       onInterim: text => { if (generation.current === id) setCaption(text); },
-      onFinal: text => { if (generation.current === id) handleFinal(text); },
+      onFinal: text => {
+        if (generation.current !== id) return;
+        setTranscribing(false);
+        handleFinal(text);
+      },
       onError: code => {
         if (generation.current !== id) return;
         cancel();
@@ -132,35 +171,15 @@ export function VoiceControls(props: Props) {
     else stop();
   }
 
-  // 只播报固定的状态文案。播报时关闭识别，不把合成语音当成下一条指令。
   useEffect(() => {
-    if (!feedback || stage !== 'listening' || lastCue.current === cue) return;
+    if (stage !== 'listening' || lastCue.current === cue) return;
     lastCue.current = cue;
-    if (cue === 'running' || cue === 'preview') return;
-    const synth = window.speechSynthesis;
-    const voice = synth?.getVoices().find(v => v.localService && v.lang.replace('_', '-') === language);
-    if (!voice) {
-      setFeedback(false);
-      setError(t('voice.noSpeaker'));
-      return;
-    }
-    cancel();
-    const id = generation.current;
+    if (cue === 'running' || (duplex && cue === 'idle')) return;
+    output.current?.interrupt(cue === 'paused' || cue === 'takeover');
+    if (!feedback || cue === 'preview') return;
     const message = translate(language === 'zh-CN' ? 'zh' : 'en', cue === 'idle' ? 'voice.ended' : `live.${cue}`);
-    const utterance = new SpeechSynthesisUtterance(message);
-    utterance.lang = language;
-    utterance.voice = voice;
-    setStage('speaking');
-    const timer = window.setTimeout(() => { if (generation.current === id) close(); }, 8000);
-    release.current = () => { clearTimeout(timer); synth.cancel(); };
-    utterance.onend = utterance.onerror = () => {
-      if (generation.current !== id) return;
-      clearTimeout(timer);
-      release.current = undefined;
-      listen();
-    };
-    synth.speak(utterance);
-  }, [cue, stage, feedback]);
+    output.current?.say(message);
+  }, [cue, stage, feedback, duplex]);
 
   const button = t(stage === 'closed' ? 'voice.open' : listening ? 'voice.off' : 'voice.close');
   return (
@@ -182,8 +201,12 @@ export function VoiceControls(props: Props) {
               </div>
               <p>{t(`voice.${source}Hint`)} {t('voice.consent')}</p>
               <div className="voice-row">
-                <label><input type="checkbox" data-voice-feedback checked={feedback}
-                  onChange={e => { setFeedback(e.target.checked); window.speechSynthesis?.getVoices(); }} />{t('voice.feedback')}</label>
+                <div className="voice-modes">
+                  <label><input type="checkbox" data-voice-duplex checked={duplex}
+                    onChange={e => { setDuplex(e.target.checked); window.speechSynthesis?.getVoices(); }} />{t('voice.duplex')}</label>
+                  <label><input type="checkbox" data-voice-feedback checked={feedback}
+                    onChange={e => { setFeedback(e.target.checked); window.speechSynthesis?.getVoices(); }} />{t('voice.feedback')}</label>
+                </div>
                 {pack
                   ? <button type="button" data-voice-install disabled={pack === 'installing'} onClick={install}>
                       {t(pack === 'installing' ? 'voice.installing' : 'voice.install')}
@@ -191,12 +214,14 @@ export function VoiceControls(props: Props) {
                   : <button type="button" data-voice-start disabled={!props.canStart}
                       onClick={() => { setError(''); lastCue.current = cue; listen(); }}>{t('voice.start')}</button>}
               </div>
+              {duplex && <p>{t('voice.duplexHint')}</p>}
               {!props.canStart && <p>{t('composer.needModel')}</p>}
             </>
           ) : (
             <>
               <div className="voice-row">
-                <strong role="status">{t(`voice.${stage}`)}</strong>
+                <strong role="status">{t(speaking ? 'voice.speaking' : transcribing ? 'voice.transcribing' : `voice.${stage}`)}</strong>
+                {speaking && <button type="button" data-voice-interrupt onClick={() => output.current?.interrupt()}>{t('voice.interrupt')}</button>}
                 {listening
                   ? <button type="button" data-voice-stop onClick={close}>{t('voice.off')}</button>
                   : <button type="button" data-voice-review disabled={props.awaitingUser || !props.canStart}

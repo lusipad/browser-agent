@@ -198,7 +198,7 @@ export type ApprovalDecision = 'allow_once' | 'allow_site' | 'deny';
 
 export type TimelineItem =
   | { kind: 'user'; id: string; text: string; image?: string; regionInfo?: { w: number; h: number } }
-  | { kind: 'assistant'; id: string; text: string; done: boolean; reasoning?: string; localOnly?: boolean }
+  | { kind: 'assistant'; id: string; text: string; done: boolean; reasoning?: string; localOnly?: boolean; voiceReply?: boolean }
   | {
       kind: 'tool';
       id: string;
@@ -323,9 +323,9 @@ export type LiveCommand = 'pause' | 'takeover' | 'resume' | 'confirm' | 'stop';
 export type PanelToBg =
   | { type: 'hello'; windowId: number }
   | { type: 'live_mode'; mode: LiveMode }
-  | { type: 'live_control'; action: LiveCommand; previewId?: string }
-  | { type: 'steer'; text: string }
-  | { type: 'send'; text: string; region?: RegionSnippet }
+  | { type: 'live_control'; action: LiveCommand; previewId?: string; spokenStop?: true }
+  | { type: 'steer'; text: string; voiceChat?: true }
+  | { type: 'send'; text: string; region?: RegionSnippet; voiceChat?: true }
   | { type: 'continue' }
   | { type: 'abort' }
   | { type: 'new_chat' }
@@ -363,6 +363,7 @@ export type BgToPanel =
   | { type: 'text_delta'; id: string; delta: string; reasoningDelta?: string }
   | { type: 'run_state'; running: boolean }
   | { type: 'live_state'; live: LiveState }
+  | { type: 'live_stopped' }
   | { type: 'conversations'; list: ConvMeta[]; activeId: string }
   | { type: 'bindings'; bindings: BindingPick[]; bindingId: string }
   | {

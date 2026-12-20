@@ -1184,6 +1184,8 @@ body {
   align-items: center;
 }
 .voice-row { justify-content: space-between; }
+.voice-modes { display: grid; gap: 5px; }
+.voice-row:has([data-voice-interrupt]) { flex-wrap: wrap; }
 .voice-panel p {
   font-size: 12px;
   margin: 7px 0 0;

@@ -1,5 +1,5 @@
 // 真实 MV3 后台、原生 WebMCP 和 CDP，模型接口由本地服务器控制。
-import { test, before, after, afterEach } from 'node:test';
+import { test, before, beforeEach, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -24,7 +24,8 @@ const server = createServer(async (req, res) => {
     calls.push({ route: 'dom', body });
     const open = behavior === 'mixed' && body.state.includes('展开详情');
     const confidence = open || ['dom', 'chooser-failed'].includes(behavior) ? 0.95 : 0.18;
-    const action = open && /^Visible text: .*详情已展开/m.test(body.state) ? 'DONE' : 'CLICK';
+    const action = behavior === 'blocked' ? 'BLOCKED'
+      : /^Visible text: .*详情已展开/m.test(body.state) ? 'DONE' : 'CLICK';
     const button = Object.entries(body.questions.click_target.criteria).find(([, label]) => label.includes('打开订单'))?.[0];
     res.setHeader('Content-Type', 'application/json');
     return res.end(JSON.stringify({ answers: { action: { choice: action, confidence }, click_target: { choice: button, confidence } } }));
@@ -41,13 +42,22 @@ const server = createServer(async (req, res) => {
   }
   const web = body.tools?.find(t => t.function.name.startsWith('webmcp_'));
   calls.push({ route: web ? 'webmcp' : 'primary', body });
+  if (behavior === 'interrupted' && calls.length === 1) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: '上海位于' } }] }) + '\n\n');
+    return;
+  }
   if (web && behavior === 'chooser-failed') { res.writeHead(400); return res.end('Unsupported tools'); }
   const matched = behavior !== 'mixed' || JSON.stringify(body.messages.at(-1)).includes('查发货状态');
-  const delta = web && behavior !== 'decline' && matched ? { tool_calls: [{ index: 0, id: 'lookup1', type: 'function',
+  const delta = behavior.startsWith('batch') ? { tool_calls: [0, 1].map(index => ({
+    index, id: 'click' + index, type: 'function',
+    function: { name: 'computer', arguments: JSON.stringify(behavior === 'batch-key'
+      ? { action: 'key', text: 'Enter' } : { action: 'left_click', coordinate: [20, 14] }) },
+  })) } : web && behavior !== 'decline' && matched ? { tool_calls: [{ index: 0, id: 'lookup1', type: 'function',
     function: { name: web.function.name, arguments: JSON.stringify({ code: 'A102' }) } }] }
     : { content: web ? 'NO_MATCH' : '结果为 A102' };
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  res.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: web ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+  res.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
 });
 
 before(async () => {
@@ -74,10 +84,15 @@ before(async () => {
     port.onMessage.addListener(msg => {
       if (msg.type === 'snapshot' || msg.type === 'live_state') window.live = msg.live;
       if (msg.type === 'item_upsert') window.items.push(msg.item);
+      if (msg.type === 'text_delta') window.latestDelta = msg.delta;
     });
     port.postMessage({ type: 'hello', windowId: (await chrome.windows.getCurrent()).id });
   });
   await panel.waitForFunction(() => window.live?.phase === 'idle');
+});
+
+// 独立标签隔离 CDP 的尺寸覆盖、调试提示条和悬停位置。单个用例内仍可连续多轮。
+beforeEach(async () => {
   page = await browser.newPage();
 });
 
@@ -90,9 +105,13 @@ async function phase(expected) {
   });
 }
 afterEach(async () => {
-  if (await panel.evaluate(() => live?.phase !== 'idle')) {
-    await control('stop');
-    await phase('idle');
+  try {
+    if (await panel.evaluate(() => live?.phase !== 'idle')) {
+      await control('stop');
+      await phase('idle');
+    }
+  } finally {
+    await page.close();
   }
 });
 after(async () => {
@@ -138,6 +157,30 @@ async function start({ mode = 'auto', site = false, scenario = 'lookup', dom = t
     if (!defer) port.postMessage({ type: 'send', text, region: region ? { data: 'AQIDBA==', mediaType: 'image/png', w: 80, h: 40, x: 1, y: 1, localOnly: true } : undefined });
   }, { origin, mode, dom, vision, main, text, region, defer, planning });
 }
+
+test('打断生成后旧问题不能拼进新指令，保留中断前的回答作为上下文', async () => {
+  await start({ dom: false, vision: false, scenario: 'interrupted', text: '介绍上海' });
+  await panel.waitForFunction(() => window.latestDelta === '上海位于', null, { timeout: 4000 });
+  await control('pause');
+  await phase('paused');
+  await panel.evaluate(() => port.postMessage({ type: 'steer', text: '改讲北京' }));
+  await phase('idle');
+  assert.deepEqual(routes(), ['primary', 'primary']);
+  const messages = calls[1].body.messages;
+  assert.deepEqual(messages.at(-1), { role: 'user', content: '改讲北京' });
+  assert.equal(messages.at(-2).role, 'assistant');
+  assert.match(messages.at(-2).content, /上海位于[\s\S]*中断/);
+});
+
+test('语音闲聊只发精简的对话，不采集页面、不调用工具或校验器', async () => {
+  await start({ defer: true, planning: true, site: true });
+  await panel.evaluate(() => port.postMessage({ type: 'send', text: '请用一句话介绍上海。', voiceChat: true }));
+  await phase('idle');
+  assert.deepEqual(routes(), ['primary']);
+  assert.equal(calls[0].body.tools, undefined);
+  assert.ok(calls[0].body.messages[0].content.length < 800);
+  assert.deepEqual(await events(), []);
+});
 
 test('有主模型和规划开关时，本机单击仍先定位，用户拒绝后不向主模型发送请求', async () => {
   await start({ dom: false, planning: true });
@@ -202,6 +245,19 @@ test('原生 WebMCP 优先，自动模式也须确认，回包只供总结', asy
   assert.match(JSON.stringify(calls[1].body.messages), /shipped/);
 });
 
+test('网页工具确认期间只改变视口尺寸，按原文档与参数调用一次', async () => {
+  await start({ site: true, text: '查询订单 A102' });
+  await phase('preview');
+  const initial = await page.evaluate(() => innerHeight);
+  await page.setViewportSize({ width: 850, height: initial + 60 });
+  await page.waitForFunction(h => innerHeight !== h, initial, { timeout: 2500 });
+  assert.deepEqual(await events(), []);
+  await control('confirm');
+  await panel.waitForFunction(() => ['paused', 'idle'].includes(live.phase), null, { timeout: 5000 });
+  assert.deepEqual(await events(), [['lookup', 'A102']]);
+  assert.deepEqual(routes(), ['webmcp', 'primary']);
+});
+
 test('同一技能按验收点依次使用录制、WebMCP、DOM 和视觉，不重复派发', async () => {
   await start({ site: true, scenario: 'mixed', defer: true, mode: 'confirm' });
   await page.evaluate(() => {
@@ -251,8 +307,9 @@ test('页面工具已经调用但未返回时，不再按 DOM 或视觉重试', 
   assert.equal(await panel.evaluate(() => items.some(i => i.kind === 'error')), true);
 });
 
-for (const withCheck of [false, true]) {
-  test('网页写入后接管再恢复，' + (withCheck ? '只读验收技能结果' : '没有验收证据必须停止'), async () => {
+for (const [withCheck, switchTab] of [[false, false], [true, false], [true, true]]) {
+  const expected = switchTab ? '其他标签的同名回执不能充当证据' : withCheck ? '只读验收技能结果' : '没有验收证据必须停止';
+  test('网页写入后接管再恢复，' + expected, async t => {
     await start({ scenario: 'dom', defer: true });
     await page.evaluate(async () => {
       const ctx = document.modelContext ?? navigator.modelContext;
@@ -281,14 +338,51 @@ for (const withCheck of [false, true]) {
     await control('takeover');
     await phase('takeover');
     await page.evaluate(() => { registration.abort(); finishSubmission({ ok: true }); });
+    if (switchTab) {
+      const other = await browser.newPage();
+      t.after(() => other.close());
+      await other.goto(origin + '/other');
+      await other.evaluate(() => { document.querySelector('output').value = '已提交 A102'; });
+      await other.bringToFront();
+    }
     await control('resume');
     await phase('idle');
     assert.deepEqual(await events(), [['submit', 'A102']]);
     assert.deepEqual(routes(), ['webmcp']);
-    assert.ok(await panel.evaluate(withCheck => items.some(i =>
-      withCheck ? i.text?.includes('校验通过') : i.kind === 'error' && i.text.includes('避免重复')), withCheck));
+    assert.equal(await panel.evaluate(() => items.some(i => i.text?.includes('校验通过'))), withCheck && !switchTab);
+    if (!withCheck || switchTab) {
+      assert.ok(await panel.evaluate(() => items.some(i => i.kind === 'error' && i.text.includes('避免重复'))));
+    }
   });
 }
+
+test('录制动作等待回执期间接管，不得在另一标签验收或重放', async t => {
+  await start({ defer: true, mode: 'confirm' });
+  await panel.evaluate(async origin => {
+    const skill = { id: 'recorded', name: '打开订单', description: '打开订单', variables: [],
+      steps: [{ intent: '打开订单', recipe: { action: 'click', selector: 'button', urlTemplate: origin + '/test' },
+        expect: { kind: 'text', value: '订单已打开' } }] };
+    await chrome.storage.sync.set({ 'skill:recorded': skill });
+    port.postMessage({ type: 'run_skill', skillId: 'recorded', variables: {} });
+  }, origin);
+  await phase('preview');
+  await control('confirm');
+  await page.waitForFunction(() => events.length, null, { timeout: 3000 });
+  await control('takeover');
+  await phase('takeover');
+  const other = await browser.newPage();
+  t.after(() => other.close());
+  await other.goto(origin + '/other');
+  await other.evaluate(() => { document.querySelector('output').value = '订单已打开'; });
+  await other.bringToFront();
+  await control('resume');
+  await phase('idle');
+  assert.equal(await panel.evaluate(() => items.some(i => i.text?.includes('校验通过'))), false);
+  assert.ok(await panel.evaluate(() => items.some(i => i.kind === 'error')));
+  assert.deepEqual(await events(), [['BUTTON', false]]);
+  assert.deepEqual(await other.evaluate(() => events), []);
+  assert.deepEqual(calls, []);
+});
 
 test('工具选择请求失败且未派发时，保留可用的 DOM 路径', async () => {
   await start({ site: true, scenario: 'chooser-failed', text: '打开订单' });
@@ -296,6 +390,82 @@ test('工具选择请求失败且未派发时，保留可用的 DOM 路径', asy
   assert.deepEqual(routes(), ['webmcp', 'dom']);
   assert.deepEqual(await events(), [['BUTTON', true]]);
 });
+
+test('主模型明确拒绝网页工具后，同一任务的 URL 变化不能重复询问', async () => {
+  await start({ site: true, scenario: 'chooser-failed', defer: true });
+  await page.evaluate(() => {
+    document.querySelector('button').onclick = () => {
+      history.replaceState({}, '', '#detail');
+      document.querySelector('output').value = '详情已展开';
+    };
+  });
+  await panel.evaluate(async () => {
+    const { config } = await chrome.storage.sync.get('config');
+    config.advanced.maxIterations = 3;
+    const skill = { id: 'detail', name: '展开订单', description: '打开订单', variables: [],
+      steps: [{ intent: '展开详情', expect: { kind: 'text', value: '详情已展开' } }] };
+    await chrome.storage.sync.set({ config, 'skill:detail': skill });
+    port.postMessage({ type: 'run_skill', skillId: 'detail', variables: {} });
+  });
+  await phase('idle');
+  assert.deepEqual(routes(), ['webmcp', 'dom', 'dom']);
+  assert.deepEqual(await events(), [['BUTTON', true]]);
+  assert.ok(await panel.evaluate(() => items.some(i => i.text?.includes('校验通过'))));
+});
+
+for (const finalCheck of [false, true]) {
+  test(finalCheck ? '最终核验中暂停后不能使用新标签的同名回执' : '步骤核验中暂停后只读回执，不再发出点击', { timeout: 12000 }, async t => {
+    await start({ scenario: 'dom', defer: true });
+    await page.evaluate(() => {
+      document.querySelector('button').onclick = () => { document.querySelector('output').value = '详情已展开'; };
+    });
+    const worker = browser.serviceWorkers()[0];
+    await worker.evaluate(() => {
+      const execute = chrome.scripting.executeScript;
+      const wait = new Promise(resolve => { self.releaseCheck = resolve; });
+      self.atCheck = new Promise(done => {
+        chrome.scripting.executeScript = async options => {
+          if (options.args?.[0]?.value === '业务回执') {
+            done();
+            await wait;
+          }
+          return execute.call(chrome.scripting, options);
+        };
+      });
+      self.restoreCheck = () => { chrome.scripting.executeScript = execute; self.releaseCheck(); };
+    });
+    try {
+      await panel.evaluate(async finalCheck => {
+        const { config } = await chrome.storage.sync.get('config');
+        config.advanced.maxIterations = 3;
+        const receipt = { kind: 'text', value: '业务回执' };
+        const skill = { id: 'receipt', name: '打开详情', description: '打开详情', variables: [],
+          steps: [{ intent: '展开详情', expect: finalCheck ? { kind: 'text', value: '详情已展开' } : receipt }],
+          expect: finalCheck ? receipt : undefined };
+        await chrome.storage.sync.set({ config, 'skill:receipt': skill });
+        port.postMessage({ type: 'run_skill', skillId: 'receipt', variables: {} });
+      }, finalCheck);
+      await worker.evaluate(() => self.atCheck);
+      await control('pause');
+      await phase('paused');
+    } finally {
+      await worker.evaluate(() => self.restoreCheck());
+    }
+    const target = finalCheck ? await browser.newPage() : page;
+    if (finalCheck) {
+      t.after(() => target.close());
+      await target.goto(origin + '/other');
+      await target.bringToFront();
+    }
+    await target.evaluate(() => { document.querySelector('output').value = '业务回执'; });
+    await control('resume');
+    await phase('idle');
+    assert.deepEqual(await events(), [['BUTTON', true]]);
+    assert.deepEqual(routes(), ['dom', 'dom']);
+    assert.equal(await panel.evaluate(() => items.some(i => i.kind === 'error')), finalCheck);
+    if (finalCheck) assert.equal(await panel.evaluate(() => items.some(i => i.text?.includes('最终结果校验通过'))), false);
+  });
+}
 
 test('只引导不调用网页工具，过期确认不能放行', async () => {
   await start({ mode: 'guide', site: true, text: '查订单 A102' });
@@ -355,6 +525,13 @@ test('WebMCP 无匹配且 DOM 低分才启用本机视觉，点位必须确认',
   assert.deepEqual(await events(), [['CANVAS', true]]);
 });
 
+test('低分但明确的 BLOCKED 直接交还主模型，不改用坐标点击', async () => {
+  await start({ scenario: 'blocked' });
+  await panel.waitForFunction(() => live.phase === 'preview' || items.some(i => i.kind === 'assistant' && i.done));
+  assert.deepEqual(routes(), ['dom', 'primary']);
+  assert.deepEqual(await events(), []);
+});
+
 test('视觉模型只给坐标时，预览与实际点击的页面坐标一致', async () => {
   await start({ scenario: 'point', dom: false, main: false });
   await phase('preview');
@@ -375,13 +552,97 @@ test('没有站点工具时 DOM 命中，不采集本机图片', async () => {
   assert.deepEqual(await events(), [['BUTTON', true]]);
 });
 
-test('DOM 点击已发出但确认回包丢失，不得换下一层重复执行', async () => {
+test('采集期间切走标签，已读取的内容不能再发送给决策服务', { timeout: 10000 }, async () => {
+  const worker = browser.serviceWorkers()[0];
+  await worker.evaluate(() => {
+    const execute = chrome.scripting.executeScript;
+    const hold = new Promise(resolve => { self.releaseCollection = resolve; });
+    self.collection = new Promise(resolve => {
+      chrome.scripting.executeScript = async options => {
+        const result = await execute.call(chrome.scripting, options);
+        if (options.args?.[0] === 'collect') {
+          resolve();
+          await hold;
+        }
+        return result;
+      };
+    });
+    self.restoreCollection = () => { chrome.scripting.executeScript = execute; self.releaseCollection(); };
+  });
+  try {
+    await start({ scenario: 'dom' });
+    await worker.evaluate(() => self.collection);
+    await panel.bringToFront();
+  } finally {
+    await worker.evaluate(() => self.restoreCollection());
+  }
+  await panel.waitForFunction(() => ['paused', 'takeover', 'idle'].includes(live.phase), null, { timeout: 4000 });
+  assert.deepEqual(routes(), []);
+  assert.deepEqual(await events(), []);
+  assert.equal(await panel.evaluate(() => live.phase), 'takeover');
+});
+
+for (const moved of [false, true]) {
+  test('DOM 决策返回时视口高度改变，' + (moved ? '拒绝已经移位的目标' : '仍可点击原位置的同一控件'), async () => {
+    const worker = browser.serviceWorkers()[0];
+    await worker.evaluate(() => {
+      const original = chrome.scripting.executeScript;
+      const wait = new Promise(resolve => { self.releaseGuard = resolve; });
+      self.checking = new Promise(done => {
+        chrome.scripting.executeScript = async options => {
+          if (options.args?.[0] === 'decision_guard' && options.args[1].target) {
+            done();
+            await wait;
+          }
+          return original.call(chrome.scripting, options);
+        };
+      });
+      self.restoreGuard = () => { chrome.scripting.executeScript = original; self.releaseGuard(); };
+    });
+    try {
+      await start({ scenario: 'dom', text: '打开订单', vision: false, main: false });
+      await worker.evaluate(() => self.checking);
+      const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight + 60 }));
+      await page.setViewportSize(size);
+      if (moved) await page.locator('button').evaluate(b => { b.style.marginTop = '60px'; });
+    } finally {
+      await worker.evaluate(() => self.restoreGuard());
+    }
+    await phase('idle');
+    assert.deepEqual(routes(), ['dom']);
+    assert.deepEqual(await events(), moved ? [] : [['BUTTON', true]]);
+  });
+}
+
+test('相同页面连续收到相同 DOM 点击决定，第二次必须手动确认', async () => {
+  await start({ scenario: 'dom', text: '打开订单', defer: true });
+  // 首次连接调试器会改变视口，网页自己的状态文字也会变化。两者都不是新的操作目标。
+  await page.evaluate(() => {
+    document.querySelector('button').onclick = () => { document.querySelector('output').value = '处理中'; };
+  });
+  await panel.evaluate(async () => {
+    const { config } = await chrome.storage.sync.get('config');
+    config.advanced.maxIterations = 2;
+    await chrome.storage.sync.set({ config });
+    port.postMessage({ type: 'send', text: '打开订单' });
+  });
+  await panel.waitForFunction(() => items.length && (live.requiresConfirm || live.phase === 'idle'), null, { timeout: 6500 });
+  assert.deepEqual(routes(), ['dom', 'dom']);
+  assert.deepEqual(await events(), [['BUTTON', true]]);
+  assert.equal(await panel.evaluate(() => live.requiresConfirm), true);
+  await control('stop');
+  await phase('idle');
+  assert.deepEqual(await events(), [['BUTTON', true]]);
+});
+
+async function lostAcknowledgement(options, route) {
   const worker = browser.serviceWorkers()[0];
   await worker.evaluate(() => {
     const send = chrome.debugger.sendCommand;
     chrome.debugger.sendCommand = async (...args) => {
       const result = await send.apply(chrome.debugger, args);
-      if (args[1] === 'Input.dispatchMouseEvent' && args[2].type === 'mouseReleased') {
+      if ((args[1] === 'Input.dispatchMouseEvent' && args[2].type === 'mouseReleased') ||
+          (args[1] === 'Input.dispatchKeyEvent' && args[2].type === 'keyUp')) {
         throw new Error('Lost browser acknowledgement');
       }
       return result;
@@ -389,15 +650,26 @@ test('DOM 点击已发出但确认回包丢失，不得换下一层重复执行'
     self.restoreClick = () => { chrome.debugger.sendCommand = send; };
   });
   try {
-    await start({ scenario: 'dom', text: '打开订单' });
+    await start({ ...options, defer: true });
+    await page.locator('button').focus();
+    await panel.evaluate(() => port.postMessage({ type: 'send', text: '打开订单' }));
     await phase('idle');
     assert.deepEqual(await events(), [['BUTTON', true]]);
-    assert.deepEqual(routes(), ['dom']);
+    assert.deepEqual(routes(), [route]);
     assert.ok(await panel.evaluate(() => items.some(i => i.kind === 'error')));
+    assert.ok(await panel.evaluate(() => !items.some(i => i.action === 'continue')));
   } finally {
     await worker.evaluate(() => self.restoreClick());
   }
-});
+}
+
+test('DOM 点击已发出但确认回包丢失，不得换下一层重复执行', () => lostAcknowledgement({ scenario: 'dom' }, 'dom'));
+
+test('主模型批量点击失去首个回执，停止整批并禁止继续', () =>
+  lostAcknowledgement({ scenario: 'batch', dom: false, vision: false }, 'primary'));
+
+test('回车提交后丢失回执，不能重复按键', () =>
+  lostAcknowledgement({ scenario: 'batch-key', dom: false, vision: false }, 'primary'));
 
 test('本地视觉可以独立工作，接管或画面变化时不点击', async () => {
   await start({ main: false, dom: false });
@@ -470,3 +742,161 @@ test('选区读图只发本机，无论成功或失败都不将图片带入后�
   assert.deepEqual(routes(), ['primary']);
   assert.doesNotMatch(JSON.stringify(calls[0].body), /AQIDBA==/);
 });
+
+test('本机按完整名称匹配唯一可见按钮，无需模型也必须确认且只能点击原目标', async () => {
+  await start({ defer: true, dom: false, main: false });
+  await page.evaluate(() => {
+    document.body.innerHTML = '<button>导出旧报表</button><button id="wanted">导出报表</button>';
+    document.addEventListener('click', e => { window.clicked = e.target.id; });
+  });
+  await panel.evaluate(() => port.postMessage({ type: 'send', text: '请点击“导出报表”按钮。' }));
+  await phase('preview');
+  assert.deepEqual(routes(), []);
+  assert.equal(await panel.evaluate(() => live.requiresConfirm), true);
+  assert.deepEqual(await events(), []);
+  await control('confirm');
+  await phase('idle');
+  assert.deepEqual(await events(), [['BUTTON', true]]);
+  assert.equal(await page.evaluate(() => window.clicked), 'wanted');
+});
+
+test('确认后复查控件时切走标签，不在后台页点击', { timeout: 10000 }, async () => {
+  await start({ text: '点击打开订单', dom: false, main: false });
+  await phase('preview');
+  const worker = browser.serviceWorkers()[0];
+  await worker.evaluate(() => {
+    const original = chrome.scripting.executeScript;
+    const wait = new Promise(resolve => { self.unblock = resolve; });
+    self.recheck = new Promise(done => {
+      chrome.scripting.executeScript = async options => {
+        const result = await original.call(chrome.scripting, options);
+        if (options.args?.[0] === 'decision_guard') {
+          done();
+          await wait;
+        }
+        return result;
+      };
+    });
+    self.restoreRecheck = () => { chrome.scripting.executeScript = original; self.unblock(); };
+  });
+  try {
+    await control('confirm');
+    await worker.evaluate(() => self.recheck);
+    await panel.bringToFront();
+  } finally {
+    await worker.evaluate(() => self.restoreRecheck());
+  }
+  await panel.waitForFunction(() => ['takeover', 'idle'].includes(live.phase), null, { timeout: 4000 });
+  assert.deepEqual(await events(), []);
+  assert.equal(await panel.evaluate(() => live.phase), 'takeover');
+});
+
+test('鼠标移动触发遮罩时，不把已批准的点击落到新弹层', async () => {
+  await start({ defer: true, dom: false, main: false });
+  await page.evaluate(() => {
+    document.querySelector('button').onmouseenter = () => {
+      const mask = document.body.appendChild(document.createElement('aside'));
+      mask.style.cssText = 'position:fixed;inset:0;background:gray;z-index:10';
+    };
+  });
+  await panel.evaluate(() => port.postMessage({ type: 'send', text: '点击打开订单' }));
+  await phase('preview');
+  await control('confirm');
+  await panel.waitForFunction(() => ['paused', 'idle'].includes(live.phase));
+  assert.deepEqual(await events(), []);
+  assert.equal(await panel.evaluate(() => live.phase), 'paused');
+  await page.evaluate(() => {
+    document.querySelector('button').onmouseenter = null;
+    document.querySelector('aside').remove();
+  });
+  await control('resume');
+  await panel.waitForFunction(() => ['preview', 'idle'].includes(live.phase));
+  assert.equal(await panel.evaluate(() => live.phase), 'preview');
+  await control('confirm');
+  await phase('idle');
+  assert.deepEqual(await events(), [['BUTTON', true]]);
+});
+
+for (const asSkill of [false, true]) {
+  test((asSkill ? '单步技能' : '普通任务') + '遇到重名按钮必须澄清，不能让模型任选', async () => {
+    await start({ defer: true, dom: false });
+    await page.evaluate(() => { document.body.innerHTML = '<button>查看</button><button>查看</button>'; });
+    await panel.evaluate(async asSkill => {
+      if (!asSkill) return port.postMessage({ type: 'send', text: '点击查看' });
+      const skill = { id: 'ambiguous', name: '查看记录', description: '查看记录', variables: [], steps: [{ intent: '点击查看' }] };
+      await chrome.storage.sync.set({ 'skill:ambiguous': skill });
+      port.postMessage({ type: 'run_skill', skillId: 'ambiguous', variables: {} });
+    }, asSkill);
+    await panel.waitForFunction(() => items.length && ['idle', 'preview'].includes(live.phase));
+    assert.deepEqual(routes(), []);
+    assert.deepEqual(await events(), []);
+    assert.equal(await panel.evaluate(() => live.phase), 'idle');
+    assert.match(await panel.evaluate(() => items.map(i => i.text).join(' ')), /多个同名/);
+  });
+}
+
+test('等待确认时同名节点被替换或新增，旧的本机匹配结果不再生效', async () => {
+  for (const replace of [true, false]) {
+    await start({ defer: true, main: false, dom: false });
+    await page.evaluate(() => { document.body.innerHTML = '<button>Save</button>'; });
+    await panel.evaluate(() => port.postMessage({ type: 'send', text: 'Click the Save button.' }));
+    await phase('preview');
+    await page.evaluate(replace => {
+      const button = document.querySelector('button');
+      if (replace) button.replaceWith(button.cloneNode(true));
+      else button.after(button.cloneNode(true));
+    }, replace);
+    await control('confirm');
+    await panel.waitForFunction(() => ['paused', 'idle'].includes(live.phase));
+    assert.deepEqual(await events(), []);
+    assert.deepEqual(routes(), []);
+    await control('stop');
+    await phase('idle');
+  }
+});
+
+test('明确指向唯一画布时只发送该区域，坐标还原到视口后点击', async () => {
+  await start({ dom: false, main: false, text: '点击画布中的蓝色按钮', scenario: 'point' });
+  await phase('preview');
+  const src = calls[0].body.messages.at(-1).content[0].image_url.url;
+  const size = await panel.evaluate(async url => {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return [image.width, image.height];
+  }, src);
+  assert.ok(size[0] < 250 && size[1] < 180, '画布未裁剪 ' + size);
+  const bounds = await page.locator('canvas').boundingBox();
+  await page.evaluate(() => document.addEventListener('click', e => { window.clicked = [e.clientX, e.clientY]; }, { once: true }));
+  await control('confirm');
+  await phase('idle');
+  const [x, y] = await page.evaluate(() => window.clicked);
+  assert.ok(Math.abs(x - bounds.x - bounds.width * .7) <= 3);
+  assert.ok(Math.abs(y - bounds.y - bounds.height * .4) <= 3);
+  assert.deepEqual(await events(), [['CANVAS', true]]);
+});
+
+for (const large of [true, false]) {
+  test(large ? '大按钮定位缩小图片以减少推理时间' : '小按钮保留完整定位分辨率', async () => {
+    await start({ defer: true, dom: false, main: false });
+    await page.evaluate(large => {
+      document.body.innerHTML = '<button>取消</button><button>继续</button>';
+      for (const b of document.querySelectorAll('button')) {
+        b.style.cssText = large ? 'width:25vw;height:12vw' : 'width:78px;height:34px';
+      }
+    }, large);
+    await panel.evaluate(() => port.postMessage({ type: 'send', text: '点击蓝色按钮' }));
+    await phase('preview');
+    const image = calls[0].body.messages.at(-1).content[0].image_url.url;
+    const width = await panel.evaluate(async url => {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      return img.width;
+    }, image);
+    assert.equal(width, large ? 512 : 640);
+    await control('stop');
+    await phase('idle');
+    assert.deepEqual(await events(), []);
+  });
+}

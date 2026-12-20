@@ -893,8 +893,14 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
       if (!payload?.forDecision) return { elements: descs.map(serialize), meta };
       const safe = descs.filter(d => !sensitiveField(d.el));
       const sensitive = safe.length !== descs.length || descs.length >= 700;
+      const canvases = payload.canvasOnly ? topDoc.querySelectorAll('canvas') : [];
+      const canvas = canvases.length === 1 ? canvases[0] : undefined;
+      const rect = canvas?.getBoundingClientRect();
       return {
         meta: { ...meta, timeOrigin: performance.timeOrigin, scrollX: topWin.scrollX },
+        canvas: canvas && rect && rect.width >= 32 && rect.height >= 32 && rect.top >= 0 && rect.left >= 0 &&
+          rect.right <= meta.iw && rect.bottom <= meta.ih && isVisible(canvas) && centerVisible(canvas)
+          ? { ref: refFor(canvas), x: rect.left, y: rect.top, w: rect.width, h: rect.height } : undefined,
         elements: safe.filter(d => !d.el.matches(':disabled,[aria-disabled="true"],input[type="file"]'))
           .map(d => ({ ...serialize(d), options: selectOptions(d.el) })),
         sensitive,
@@ -907,9 +913,9 @@ export async function pageAgent(cmd: string, payload: any): Promise<any> {
     function decisionGuard(): boolean {
       const { meta, target } = payload;
       if (meta.url !== location.href || meta.timeOrigin !== performance.timeOrigin ||
-          meta.iw !== topWin.innerWidth || meta.ih !== topWin.innerHeight ||
           meta.scrollX !== topWin.scrollX || meta.scrollY !== Math.round(topWin.scrollY)) return false;
-      if (!target) return true;
+      // 截图按原视口核对。DOM 决策按原节点的实际位置和遮挡核对，避免调试提示条误伤。
+      if (!target) return meta.iw === topWin.innerWidth && meta.ih === topWin.innerHeight;
       const el = reg.map.get(target.ref);
       if (!el || !isVisible(el) || sensitiveField(el) || el.matches(':disabled,[aria-disabled="true"]')) return false;
       if (accName(el).slice(0, 60) !== target.name ||

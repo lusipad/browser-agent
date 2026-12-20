@@ -114,12 +114,15 @@ async function mouseEvent(
   });
 }
 
-async function clickAt(tabId: number, x: number, y: number, button: MouseButton, clicks: number, signal: AbortSignal): Promise<void> {
+async function clickAt({ tabId, session, beforePress }: ToolCtx, x: number, y: number, button: MouseButton, clicks: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   await mouseEvent(tabId, 'mouseMoved', x, y);
   await abortableDelay(30, signal);
   for (let i = 1; i <= clicks; i++) {
+    // 悬停可能展开菜单或弹层，确认时的目标必须仍然可点。
+    await beforePress?.();
     signal.throwIfAborted();
+    if (session.live?.active) session.live.pendingTabId = tabId;
     await mouseEvent(tabId, 'mousePressed', x, y, { button, clickCount: i });
     await mouseEvent(tabId, 'mouseReleased', x, y, { button, clickCount: i });
     if (i < clicks) await abortableDelay(60, signal);
@@ -226,7 +229,7 @@ export const computerTool: ToolDef = {
         const p = await resolvePoint(ctx, input, action, signal);
         const button: MouseButton = action === 'right_click' ? 'right' : 'left';
         const clicks = action === 'double_click' ? 2 : action === 'triple_click' ? 3 : 1;
-        await clickAt(ctx.tabId, p.x, p.y, button, clicks, signal);
+        await clickAt(ctx, p.x, p.y, button, clicks, signal);
         void runInPage(ctx.tabId, 'pointer_ripple', { x: p.x, y: p.y }).catch(() => {});
         await settle(ctx, signal);
         return withAutoShot(ctx.session, ctx.tabId, `Performed ${action} at css(${p.x},${p.y})${p.note}.`);

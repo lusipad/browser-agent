@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 
-test('语音须手动开启，只发终稿，改口和接管不授权，关闭或重连不再监听', async t => {
+async function voicePanel(t) {
   const app = await build({
     entryPoints: ['src/sidepanel/main.tsx'], write: false, bundle: true, jsx: 'automatic',
     target: 'chrome120', define: { 'process.env.NODE_ENV': '"production"' },
@@ -31,7 +31,7 @@ test('语音须手动开启，只发终稿，改口和接管不授权，关闭�
       }
     };
     Object.defineProperty(window, 'speechSynthesis', { value: {
-      cancel() {},
+      cancel() { window.cancelCount = (window.cancelCount || 0) + 1; },
       getVoices() { return [{ localService: true, lang: 'zh-CN' }, { localService: true, lang: 'en-US' }]; },
       speak(u) { spoken.push(u.text); window.lastUtterance = u; },
     } });
@@ -64,6 +64,90 @@ test('语音须手动开启，只发终稿，改口和接管不授权，关闭�
   const phase = value => page.evaluate(value => receive({ type: 'live_state', live: {
     phase: value, mode: 'auto', requiresConfirm: true, previewId: 'step1', label: '保密的订单号',
   } }), value);
+  return { page, click, choose, hear, phase };
+}
+
+test('全双工只读新回复，首句完成即播，插话清空后续句子且麦克风不中断', async t => {
+  const { page, click, choose, hear, phase } = await voicePanel(t);
+  await click('toggle');
+  await choose('browser');
+  const duplex = page.locator('[data-voice-duplex]');
+  assert.equal(await duplex.isChecked(), false);
+  await duplex.check();
+  await click('start');
+  await page.locator('[data-voice-stop]').waitFor();
+  await hear('介绍一下这两个城市', 0);
+  await phase('running');
+  await page.evaluate(() => {
+    receive({ type: 'run_state', running: true });
+    receive({ type: 'item_upsert', item: { kind: 'assistant', id: 'plan', done: false, text: '' } });
+    receive({ type: 'text_delta', id: 'plan', delta: '不应朗读的计划。' });
+    receive({ type: 'item_upsert', item: { kind: 'assistant', id: 'a', voiceReply: true, done: false, text: '' } });
+    receive({ type: 'text_delta', id: 'a', reasoningDelta: '不应播报的推理。', delta: '杭州' });
+  });
+  assert.deepEqual(await page.evaluate(() => spoken), []);
+  await page.evaluate(() => receive({ type: 'text_delta', id: 'a', delta: '有西湖。苏州有园林。' }));
+  await page.waitForFunction(() => spoken.length === 1);
+  assert.deepEqual(await page.evaluate(() => [spoken, !!engines[0].aborted]), [['杭州有西湖。'], false]);
+  await page.evaluate(() => {
+    engines[0].onspeechstart();
+    lastUtterance.onend?.();
+    receive({ type: 'text_delta', id: 'a', delta: '旧的尾句。' });
+    receive({ type: 'item_upsert', item: { kind: 'assistant', id: 'a', done: true, text: '杭州有西湖。苏州有园林。旧的尾句。' } });
+  });
+  await phase('paused');
+  await page.locator('[data-live-action=resume]').waitFor();
+  await hear('那苏州有哪些园林', 1);
+  assert.deepEqual(await page.evaluate(() => [spoken, engines.length, cancelCount, calls]), [
+    ['杭州有西湖。'], 1, 1, [
+      { type: 'send', text: '介绍一下这两个城市', voiceChat: true }, { type: 'live_control', action: 'pause' },
+      { type: 'steer', text: '那苏州有哪些园林', voiceChat: true },
+    ],
+  ]);
+  await click('stop');
+});
+
+test('全双工中的网页操作仍交给原有浏览器流程', async t => {
+  const { page, click, choose, hear } = await voicePanel(t);
+  await click('toggle');
+  await choose('browser');
+  await page.locator('[data-voice-duplex]').check();
+  await click('start');
+  await page.locator('[data-voice-stop]').waitFor();
+  for (const [index, text] of ['请点击蓝色按钮', '请介绍一下这个网页', 'Summarize the current tab', 'Please click the link'].entries()) {
+    await hear(text, index);
+    assert.deepEqual(await page.evaluate(() => calls.at(-1)), { type: 'send', text });
+  }
+  await click('stop');
+});
+
+test('手动停止时关闭当前语音，迟到的识别和排队的尾句均失效', async t => {
+  const { page, click, choose, hear, phase } = await voicePanel(t);
+  await click('toggle');
+  await choose('browser');
+  await page.locator('[data-voice-duplex]').check();
+  await click('start');
+  await phase('running');
+  await page.evaluate(() => {
+    receive({ type: 'run_state', running: true });
+    receive({ type: 'item_upsert', item: { kind: 'assistant', id: 'reply', voiceReply: true, done: false, text: '' } });
+    receive({ type: 'text_delta', id: 'reply', delta: '第一句。第二句。' });
+  });
+  await page.locator('[data-voice-interrupt]').waitFor();
+  await page.locator('[data-live-action=stop]').click();
+  await page.evaluate(() => receive({ type: 'live_stopped' }));
+  await page.evaluate(() => receive({ type: 'run_state', running: false }));
+  await phase('idle');
+  await page.locator('[data-live-mode=auto]').waitFor();
+  await page.evaluate(() => lastUtterance.onend?.());
+  await hear('点击蓝色按钮', 0);
+  assert.deepEqual(await page.evaluate(() => [calls, !!engines[0].aborted, spoken]), [
+    [{ type: 'live_control', action: 'stop' }], true, ['第一句。'],
+  ]);
+});
+
+test('语音须手动开启，只发终稿，改口和接管不授权，关闭或重连不再监听', async t => {
+  const { page, click, choose, hear, phase } = await voicePanel(t);
 
   await click('toggle');
   assert.equal(await page.locator('[data-voice-source]').inputValue(), 'local');
@@ -91,7 +175,8 @@ test('语音须手动开启，只发终稿，改口和接管不授权，关闭�
   await hear('停止', 6);
   assert.deepEqual(await page.evaluate(() => calls), [
     { type: 'send', text: '寻找蓝色按钮' }, { type: 'steer', text: '改选红色按钮' },
-    ...['pause', 'resume', 'takeover', 'stop'].map(action => ({ type: 'live_control', action })),
+    ...['pause', 'resume', 'takeover'].map(action => ({ type: 'live_control', action })),
+    { type: 'live_control', action: 'stop', spokenStop: true },
   ]);
   await click('stop');
   await page.evaluate(() => receive({ type: 'item_upsert', item: {
@@ -117,12 +202,16 @@ test('语音须手动开启，只发终稿，改口和接管不授权，关闭�
   await click('start');
   await phase('preview');
   await page.waitForFunction(() => !!window.lastUtterance);
-  assert.equal(await page.evaluate(() => engines.at(-1).aborted), true);
+  assert.equal(await page.evaluate(() => !!engines.at(-1).aborted), false);
   assert.equal(await page.evaluate(() => lastUtterance.text), 'Ready to confirm');
   assert.equal(await page.evaluate(() => lastUtterance.voice.lang), 'en-US');
   assert.doesNotMatch(await page.evaluate(() => spoken.join(' ')), /保密的订单号/);
-  await page.evaluate(() => window.lastUtterance.onend());
-  await page.waitForFunction(() => engines.length === 3);
+  await page.evaluate(() => engines.at(-1).onspeechstart());
+  assert.equal(await page.evaluate(() => window.cancelCount), 1);
+  await page.evaluate(() => window.lastUtterance.onend?.());
+  assert.equal(await page.evaluate(() => engines.length), 2);
+  await hear('Ready to confirm.', 0);
+  assert.equal(await page.evaluate(() => calls.length), 6);
   await page.evaluate(() => disconnect());
   await page.waitForFunction(() => engines.at(-1).aborted);
   await page.locator('[data-voice-toggle]').waitFor();
@@ -154,7 +243,7 @@ test('语音须手动开启，只发终稿，改口和接管不授权，关闭�
   await hear('执行刚才的操作', 1);
   assert.equal(await page.evaluate(() => calls.length), 6);
   await hear('别点了', 2);
-  assert.deepEqual(await page.evaluate(() => calls.at(-1)), { type: 'live_control', action: 'stop' });
+  assert.deepEqual(await page.evaluate(() => calls.at(-1)), { type: 'live_control', action: 'stop', spokenStop: true });
   await page.evaluate(() => receive({ type: 'item_upsert', item: {
     kind: 'approval', id: 'approve', title: '请求授权', description: '允许访问吗？', decision: 'deny',
   } }));

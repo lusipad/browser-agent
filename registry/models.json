@@ -1,6 +1,6 @@
 {
-  "version": 111,
-  "updatedAt": "2026-12-24",
+  "version": 112,
+  "updatedAt": "2026-12-25",
   "providers": [
     {
       "id": "openai",
@@ -398,7 +398,7 @@
       "model": "codestral-latest",
       "label": "Codestral（编程）",
       "vision": false,
-      "contextWindow": 128000
+      "contextWindow": 256000
     },
     {
       "id": "pixtral-large-latest",
